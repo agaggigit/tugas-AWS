@@ -50,12 +50,40 @@ function parseBody(event) {
   return JSON.parse(raw); // error -> ditangkap sebagai 400
 }
 
+const STATUSES = ["AVAILABLE", "BORROWED"];
+const MAX_TEXT = 100;
+const ID_PATTERN = /^[0-9a-f-]{36}$/; // format UUID dari randomUUID()
+
+// Teks opsional: boleh null, kalau diisi harus string 1..MAX_TEXT karakter.
+const isText = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= MAX_TEXT;
+const isOptionalText = (v) => v === null || isText(v);
+
+// Cek tipe dan isi field yang dikirim. Mengembalikan pesan error, atau null jika valid.
+function validateBody(body, { requireName }) {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return "Body harus berupa objek JSON";
+  }
+  if (requireName && !("itemName" in body)) return "itemName wajib diisi";
+  if ("itemName" in body && !isText(body.itemName)) {
+    return `itemName harus teks 1-${MAX_TEXT} karakter`;
+  }
+  if ("status" in body && !STATUSES.includes(body.status)) {
+    return `status harus salah satu dari: ${STATUSES.join(", ")}`;
+  }
+  for (const f of ["borrowerName", "borrowerNim", "borrowedAt", "dueDate"]) {
+    if (f in body && !isOptionalText(body[f])) {
+      return `${f} harus teks 1-${MAX_TEXT} karakter atau null`;
+    }
+  }
+  return null;
+}
+
 export const handler = async (event) => {
   const method = event.requestContext.http.method;
   const parts = event.rawPath.split("/").filter(Boolean); // ["items"] atau ["items", "<id>"]
   const id = parts[1];
 
-  if (parts[0] !== "items") return res(404, { message: "Not found" });
+  if (parts[0] !== "items" || parts.length > 2) return res(404, { message: "Not found" });
 
   // Fail-closed: kalau API_KEY lupa diset, tolak semua request (bukan malah terbuka).
   if (!API_KEY) {
@@ -75,13 +103,17 @@ export const handler = async (event) => {
     return res(400, { message: "Body bukan JSON yang valid" });
   }
 
+  // id yang formatnya bukan UUID pasti tidak ada di bucket
+  if (id && !ID_PATTERN.test(id)) return res(404, { message: "Item tidak ditemukan" });
+
   try {
     // POST /items : tambah alat baru
     if (method === "POST" && !id) {
-      if (!body.itemName) return res(400, { message: "itemName wajib diisi" });
+      const invalid = validateBody(body, { requireName: true });
+      if (invalid) return res(400, { message: invalid });
       const item = {
         itemId: randomUUID(),
-        itemName: body.itemName,
+        itemName: body.itemName.trim(),
         status: "AVAILABLE",
         borrowerName: null,
         borrowerNim: null,
@@ -102,6 +134,8 @@ export const handler = async (event) => {
 
     // PUT /items/{id} : ubah data, termasuk pinjam / kembalikan
     if (method === "PUT" && id) {
+      const invalid = validateBody(body, { requireName: false });
+      if (invalid) return res(400, { message: invalid });
       const current = await readItem(id);
       if (!current) return res(404, { message: "Item tidak ditemukan" });
       if (body.status === "BORROWED" && current.status === "BORROWED") {
@@ -110,6 +144,19 @@ export const handler = async (event) => {
       const allowed = ["itemName", "status", "borrowerName", "borrowerNim", "borrowedAt", "dueDate"];
       const updated = { ...current };
       for (const f of allowed) if (f in body) updated[f] = body[f];
+      if (typeof updated.itemName === "string") updated.itemName = updated.itemName.trim();
+
+      if (body.status === "BORROWED") {
+        // Meminjam wajib menyertakan identitas peminjam.
+        if (!updated.borrowerName || !updated.borrowerNim) {
+          return res(400, { message: "borrowerName dan borrowerNim wajib diisi saat meminjam" });
+        }
+        updated.borrowedAt ??= new Date().toISOString();
+      }
+      if (updated.status === "AVAILABLE") {
+        // Alat dikembalikan: hapus data peminjam lama.
+        Object.assign(updated, { borrowerName: null, borrowerNim: null, borrowedAt: null, dueDate: null });
+      }
       await writeItem(updated);
       return res(200, updated);
     }
