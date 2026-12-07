@@ -23,24 +23,35 @@ const res = (statusCode, data) => ({
   body: data === undefined ? "" : JSON.stringify(data),
 });
 
-async function readItem(id) {
+// Baca item beserta ETag-nya (sidik jari versi objek di S3).
+async function readEntry(id) {
   try {
     const out = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: keyOf(id) }));
-    return JSON.parse(await out.Body.transformToString());
+    return { item: JSON.parse(await out.Body.transformToString()), etag: out.ETag };
   } catch (e) {
     if (e.name === "NoSuchKey") return null;
     throw e;
   }
 }
 
-async function writeItem(item) {
+const readItem = async (id) => (await readEntry(id))?.item ?? null;
+
+// ifMatch: tulis hanya jika objek di S3 masih ber-ETag sama seperti saat dibaca
+// (conditional write). Kalau sudah diubah request lain, S3 menolak dengan 412.
+async function writeItem(item, ifMatch) {
   await s3.send(new PutObjectCommand({
     Bucket: BUCKET,
     Key: keyOf(item.itemId),
     Body: JSON.stringify(item),
     ContentType: "application/json",
+    ...(ifMatch && { IfMatch: ifMatch }),
   }));
 }
+
+// 412 = ETag sudah berubah; 409 = ada penulisan lain yang sedang berjalan bersamaan.
+const isWriteConflict = (e) =>
+  ["PreconditionFailed", "ConditionalRequestConflict"].includes(e.name) ||
+  [409, 412].includes(e.$metadata?.httpStatusCode);
 
 function parseBody(event) {
   if (!event.body) return {};
@@ -136,8 +147,9 @@ export const handler = async (event) => {
     if (method === "PUT" && id) {
       const invalid = validateBody(body, { requireName: false });
       if (invalid) return res(400, { message: invalid });
-      const current = await readItem(id);
-      if (!current) return res(404, { message: "Item tidak ditemukan" });
+      const entry = await readEntry(id);
+      if (!entry) return res(404, { message: "Item tidak ditemukan" });
+      const current = entry.item;
       if (body.status === "BORROWED" && current.status === "BORROWED") {
         return res(409, { message: "Item sedang dipinjam" });
       }
@@ -157,7 +169,13 @@ export const handler = async (event) => {
         // Alat dikembalikan: hapus data peminjam lama.
         Object.assign(updated, { borrowerName: null, borrowerNim: null, borrowedAt: null, dueDate: null });
       }
-      await writeItem(updated);
+      try {
+        await writeItem(updated, entry.etag);
+      } catch (e) {
+        // Dua orang meminjam di saat bersamaan: hanya satu yang berhasil.
+        if (isWriteConflict(e)) return res(409, { message: "Item baru saja diubah request lain, coba lagi" });
+        throw e;
+      }
       return res(200, updated);
     }
 
