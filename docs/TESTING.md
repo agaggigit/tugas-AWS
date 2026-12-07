@@ -11,7 +11,7 @@ Semua screenshot disimpan di `docs/evidence/week14/` dengan nama sesuai nomor di
 * Pakai data palsu untuk peminjam (misalnya NIM `000000`), bukan data asli.
 
 ## Persiapan
-1. Deploy sesuai [README bagian 6](../README.md#6-langkah-deployment).
+1. Deploy sesuai [README bagian 7](../README.md#7-langkah-deployment).
 2. Simpan Function URL di variabel shell (Git Bash):
    ```bash
    URL=https://<id>.lambda-url.us-east-1.on.aws
