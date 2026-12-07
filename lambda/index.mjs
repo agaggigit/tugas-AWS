@@ -19,7 +19,7 @@ function keyMatches(given) {
 
 const res = (statusCode, data) => ({
   statusCode,
-  headers: { "Content-Type": "application/json" },
+  headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" },
   body: data === undefined ? "" : JSON.stringify(data),
 });
 
@@ -93,6 +93,11 @@ export const handler = async (event) => {
   const method = event.requestContext.http.method;
   const parts = event.rawPath.split("/").filter(Boolean); // ["items"] atau ["items", "<id>"]
   const id = parts[1];
+
+  // GET / : halaman web (publik, tanpa data)
+  if (parts.length === 0 && method === "GET") {
+    return { statusCode: 200, headers: PAGE_HEADERS, body: PAGE_HTML };
+  }
 
   if (parts[0] !== "items" || parts.length > 2) return res(404, { message: "Not found" });
 
@@ -191,4 +196,144 @@ export const handler = async (event) => {
     console.error(err);
     return res(500, { message: "Internal server error" });
   }
+};
+// ---------------------------------------------------------------------------
+// Halaman web sederhana di GET / (satu origin dengan API, jadi tidak perlu CORS).
+// Halaman ini publik tapi tidak memuat data: data baru diambil setelah
+// pengguna mengetik API key. Kunci hanya disimpan di variabel JS (memori tab),
+// tidak di localStorage, dan tidak pernah ditulis di kode ini.
+// Semua teks dari server dimasukkan dengan textContent (bukan innerHTML)
+// supaya nama alat seperti "<img onerror=...>" tampil sebagai teks biasa.
+// ---------------------------------------------------------------------------
+const PAGE_STYLE = `
+body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#222}
+h1{font-size:1.4rem}fieldset{margin-bottom:1rem;border:1px solid #ccc;border-radius:6px}
+input{padding:.35rem;margin:.2rem}button{padding:.35rem .7rem;margin:.1rem;cursor:pointer}
+table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ddd;padding:.45rem;text-align:left}
+.BORROWED{color:#b45309;font-weight:600}.AVAILABLE{color:#15803d;font-weight:600}
+#msg{min-height:1.4rem;font-weight:600}#msg.err{color:#b91c1c}#msg.ok{color:#15803d}
+`;
+
+const PAGE_SCRIPT = `
+let apiKey = "";
+const $ = (id) => document.getElementById(id);
+const say = (text, cls) => { $("msg").textContent = text; $("msg").className = cls; };
+
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method,
+    headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = r.status === 204 ? null : await r.json();
+  if (!r.ok) throw new Error(r.status + " - " + (data && data.message));
+  return data;
+}
+
+function cell(row, text, cls) {
+  const td = row.insertCell();
+  td.textContent = text ?? "-";
+  if (cls) td.className = cls;
+  return td;
+}
+
+function button(td, label, onClick) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.addEventListener("click", onClick);
+  td.appendChild(b);
+}
+
+async function run(action, okText) {
+  try { await action(); say(okText, "ok"); await load(); return true; }
+  catch (e) { say("Gagal: " + e.message, "err"); return false; }
+}
+
+async function load() {
+  const items = await api("GET", "items");
+  const tbody = $("rows");
+  tbody.replaceChildren();
+  for (const it of items) {
+    const row = tbody.insertRow();
+    cell(row, it.itemName);
+    cell(row, it.status, it.status);
+    cell(row, it.borrowerName ? it.borrowerName + " (" + it.borrowerNim + ")" : null);
+    cell(row, it.dueDate);
+    const td = row.insertCell();
+    if (it.status === "AVAILABLE") {
+      button(td, "Pinjam", () => run(() => api("PUT", "items/" + it.itemId, {
+        status: "BORROWED",
+        borrowerName: $("bName").value || null,
+        borrowerNim: $("bNim").value || null,
+        dueDate: $("bDue").value || null,
+      }), "Alat dipinjam"));
+    } else {
+      button(td, "Kembalikan", () => run(() => api("PUT", "items/" + it.itemId, { status: "AVAILABLE" }), "Alat dikembalikan"));
+    }
+    button(td, "Hapus", () => run(() => api("DELETE", "items/" + it.itemId), "Alat dihapus"));
+  }
+  $("count").textContent = items.length + " alat";
+}
+
+$("keyForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  apiKey = $("key").value;
+  run(async () => {}, "Kunci dipakai, data dimuat");
+});
+
+$("addForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  run(() => api("POST", "items", { itemName: $("name").value }), "Alat ditambahkan")
+    .then((ok) => { if (ok) $("name").value = ""; });
+});
+`;
+
+const PAGE_HTML = `<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peminjaman Alat Kampus</title>
+<style>${PAGE_STYLE}</style>
+</head>
+<body>
+<h1>Sistem Peminjaman Alat Kampus</h1>
+<form id="keyForm"><fieldset><legend>1. API key</legend>
+<input id="key" type="password" placeholder="Ketik API key" autocomplete="off" required>
+<button type="submit">Pakai kunci &amp; muat data</button>
+</fieldset></form>
+<form id="addForm"><fieldset><legend>2. Tambah alat</legend>
+<input id="name" placeholder="Nama alat, mis. Arduino Uno" maxlength="100" required>
+<button type="submit">Tambah</button>
+</fieldset></form>
+<fieldset><legend>3. Data peminjam (dipakai saat menekan Pinjam)</legend>
+<input id="bName" placeholder="Nama peminjam" maxlength="100">
+<input id="bNim" placeholder="NIM" maxlength="100">
+<label>Jatuh tempo <input id="bDue" type="date"></label>
+</fieldset>
+<p id="msg"></p>
+<table>
+<thead><tr><th>Nama alat</th><th>Status</th><th>Peminjam</th><th>Jatuh tempo</th><th>Aksi <span id="count"></span></th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<script>${PAGE_SCRIPT}</script>
+</body>
+</html>`;
+
+// Content-Security-Policy: browser hanya menjalankan script & style yang hash-nya
+// cocok persis, dan fetch hanya boleh ke origin sendiri. Lapisan kedua melawan XSS.
+const cspHash = (text) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`;
+const PAGE_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Content-Security-Policy": [
+    "default-src 'none'",
+    `script-src ${cspHash(PAGE_SCRIPT)}`,
+    `style-src ${cspHash(PAGE_STYLE)}`,
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
 };
