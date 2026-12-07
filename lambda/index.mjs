@@ -2,11 +2,20 @@ import {
   S3Client, PutObjectCommand, GetObjectCommand,
   DeleteObjectCommand, ListObjectsV2Command,
 } from "@aws-sdk/client-s3";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 
 const s3 = new S3Client({});
 const BUCKET = process.env.BUCKET_NAME;
+const API_KEY = process.env.API_KEY; // diisi di Console Lambda, TIDAK pernah ditulis di kode
 const keyOf = (id) => `items/${id}.json`;
+
+// Bandingkan kunci dalam waktu konstan. Kedua sisi di-hash dulu supaya
+// panjangnya selalu sama (syarat timingSafeEqual).
+function keyMatches(given) {
+  const a = createHash("sha256").update(String(given)).digest();
+  const b = createHash("sha256").update(API_KEY).digest();
+  return timingSafeEqual(a, b);
+}
 
 const res = (statusCode, data) => ({
   statusCode,
@@ -47,6 +56,17 @@ export const handler = async (event) => {
   const id = parts[1];
 
   if (parts[0] !== "items") return res(404, { message: "Not found" });
+
+  // Fail-closed: kalau API_KEY lupa diset, tolak semua request (bukan malah terbuka).
+  if (!API_KEY) {
+    console.error("API_KEY belum diset di environment variables");
+    return res(500, { message: "Server belum dikonfigurasi" });
+  }
+  // Function URL mengirim nama header dalam huruf kecil.
+  const givenKey = event.headers?.["x-api-key"];
+  if (!givenKey || !keyMatches(givenKey)) {
+    return res(401, { message: "API key tidak valid atau tidak ada" });
+  }
 
   let body;
   try {
