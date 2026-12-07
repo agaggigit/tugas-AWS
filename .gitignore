@@ -1,0 +1,15 @@
+# Kredensial dan konfigurasi lokal (jangan pernah di-commit)
+.env
+.env.*
+*.pem
+*credentials*
+
+# Output lokal
+node_modules/
+*.zip
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
