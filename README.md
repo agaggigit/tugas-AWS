@@ -7,7 +7,7 @@
 
 ## Latar Belakang
 
-Pencatatan peminjaman alat di kampus umumnya masih bergantung pada koordinasi dan jam layanan, sehingga tidak bisa dilakukan kapan saja. Proyek ini menyediakan API dan halaman web sederhana untuk menambah alat, mencatat peminjaman dan pengembalian, serta melihat status alat kapan saja, tanpa server yang harus dijalankan terus-menerus. Seluruhnya berjalan serverless di AWS Learner Lab memakai **AWS Lambda** (dengan Function URL) dan **Amazon S3** sebagai penyimpanan data.
+Pencatatan peminjaman alat di kampus umumnya masih bergantung pada koordinasi dan jam layanan, sehingga tidak bisa dilakukan kapan saja. Proyek ini menyediakan aplikasi web dan API agar **mahasiswa bisa melihat ketersediaan, meminjam, dan mengembalikan alat kapan saja tanpa menunggu admin**, sementara **pengelola lab** mengatur daftar alat. Seluruhnya berjalan serverless di AWS Learner Lab: **Amazon CloudFront** sebagai pintu masuk, **Amazon S3** untuk frontend statis dan data, **AWS Lambda** untuk API, serta **CloudWatch + SNS** untuk monitoring.
 
 ## Daftar isi
 1. [Arsitektur (as-built)](#1-arsitektur-as-built)
@@ -28,44 +28,64 @@ Pencatatan peminjaman alat di kampus umumnya masih bergantung pada koordinasi da
 flowchart LR
     U["Pengguna<br/>(browser / curl)"]
     subgraph AWS["AWS Learner Lab, region us-east-1"]
-        URL["Lambda Function URL<br/>HTTPS, auth type NONE"]
-        L["Lambda: items-api<br/>Node.js, role LabRole<br/>env: BUCKET_NAME, API_KEY"]
-        S3[("S3 bucket privat<br/>items/{itemId}.json<br/>Block Public Access, SSE-S3,<br/>Versioning")]
-        CW["CloudWatch Logs<br/>/aws/lambda/items-api"]
+        CF["CloudFront<br/>HTTPS, satu domain"]
+        FE[("S3 bucket frontend (privat)<br/>index.html, app.js, style.css")]
+        URL["Lambda Function URL<br/>auth NONE"]
+        L["Lambda: items-api<br/>Node.js, role LabRole<br/>env: BUCKET_NAME, API_KEY, ORIGIN_SECRET"]
+        S3[("S3 bucket data (privat)<br/>items/{itemId}.json<br/>SSE-S3, Versioning")]
+        CW["CloudWatch Logs<br/>+ metric filter ERROR"]
+        AL["CloudWatch Alarm"]
+        SNS["SNS topic<br/>(email)"]
     end
-    U -- "GET / (halaman web)<br/>/items + header x-api-key" --> URL
+    U -- "HTTPS" --> CF
+    CF -- "/* (OAC)" --> FE
+    CF -- "/items* + header x-origin-verify" --> URL
     URL --> L
     L -- "GetObject / PutObject (IfMatch)<br/>ListObjectsV2 / DeleteObject" --> S3
     L -- "log & error" --> CW
+    CW --> AL --> SNS
 ```
 
 **Alur request**
-1. Pengguna membuka Function URL. `GET /` mengembalikan halaman web
-   (tanpa data). Halaman dan API berada di alamat yang sama, jadi tidak perlu CORS.
-2. Setiap request ke `/items` membawa header `x-api-key`. Lambda
-   mencocokkannya dengan environment variable `API_KEY`. Jika tidak cocok, request dibalas `401`.
-3. Lambda membaca dan menulis satu file JSON per alat di S3 (`items/{itemId}.json`).
-4. Lambda menulis log eksekusi dan error ke CloudWatch Logs.
+1. Pengguna membuka domain CloudFront (`https://xxxx.cloudfront.net`).
+2. Request selain `/items*` diambil CloudFront dari **bucket frontend** lewat
+   *Origin Access Control* (OAC). Bucket tetap privat: hanya distribusi CloudFront ini yang boleh membaca.
+3. Request `/items*` diteruskan ke **Lambda Function URL** tanpa cache. CloudFront menambahkan
+   header rahasia `x-origin-verify`, dan Lambda menolak (`403`) request yang tidak membawanya,
+   jadi Function URL tidak bisa dipakai langsung untuk melewati CloudFront.
+4. Lambda menentukan peran: **publik** (tanpa kunci) boleh melihat daftar, meminjam, dan
+   mengembalikan; **pengelola** (header `x-api-key` cocok dengan env `API_KEY`) boleh juga
+   menambah, mengganti nama, dan menghapus alat.
+5. Lambda membaca dan menulis satu file JSON per alat di **bucket data**.
+6. Lambda menulis log ke CloudWatch Logs. Setiap error (`console.error`) dihitung oleh
+   metric filter. Jika ada error, CloudWatch Alarm mengirim email lewat SNS.
 
-**Izin:** Lambda memakai IAM role `LabRole` untuk mengakses S3 dan CloudWatch Logs.
+Halaman dan API berada di domain yang sama, sehingga **tidak perlu CORS**.
+Lambda tidak menyimpan data (*stateless*): fungsi bisa di-deploy ulang atau rusak tanpa kehilangan data.
 
-Lambda tidak menyimpan data apa pun (*stateless*). Semua data ada di S3,
-sehingga fungsi bisa di-deploy ulang, diganti, atau rusak tanpa kehilangan data.
+**Izin:** Lambda memakai `LabRole` untuk S3 dan CloudWatch Logs. CloudFront membaca bucket
+frontend lewat bucket policy OAC (bukan IAM role, jadi bisa dibuat di sandbox).
 
 **Perubahan dari desain Week 12.** Diagram desain awal ada di
 [`docs/evidence/architectureDark.png`](docs/evidence/architectureDark.png)
-(versi terang: [`architecture.png`](docs/evidence/architecture.png)). Alur dasarnya tetap sama.
-Yang ditambahkan di Week 14: pengecekan API key, halaman web di `GET /`, validasi input,
-conditional write S3 untuk mencegah pinjam ganda, dan S3 Versioning untuk pemulihan data.
+(versi terang: [`architecture.png`](docs/evidence/architecture.png)). Inti Lambda + S3 tetap sama.
+Yang ditambahkan di Week 14:
+* CloudFront sebagai pintu masuk, frontend statis di bucket S3 terpisah (OAC), dan cek header asal di Lambda.
+* Dua peran: publik (pinjam/kembalikan) dan pengelola (API key), NIM disamarkan untuk publik.
+* Validasi input, conditional write S3 untuk mencegah pinjam ganda, S3 Versioning untuk pemulihan data.
+* CloudWatch metric filter + Alarm + SNS untuk notifikasi error.
 
 ## 2. Layanan AWS yang digunakan
 
 | Layanan | Peran | Alasan dipilih |
 |---|---|---|
-| AWS Lambda (Node.js) | Menjalankan seluruh logika API dan menyajikan halaman web | Bayar per request, tanpa server untuk dikelola, tersedia di sandbox |
-| Lambda Function URL | Endpoint HTTPS publik ke Lambda | API Gateway diblokir di sandbox. Function URL memberi HTTPS tanpa layanan tambahan |
-| Amazon S3 | Penyimpanan data (satu objek JSON per alat) | DynamoDB diblokir di sandbox. S3 tahan lama, murah, dan konsisten langsung setelah ditulis (*strong read-after-write*) |
-| Amazon CloudWatch Logs | Log, error, durasi eksekusi | Otomatis untuk Lambda. Dipakai untuk deteksi saat uji kegagalan |
+| Amazon CloudFront | Pintu masuk HTTPS tunggal: menyajikan frontend (dengan cache di edge) dan meneruskan `/items*` ke Lambda | Tersedia di sandbox. Memisahkan frontend dari API tanpa CORS, dan memungkinkan bucket tetap privat |
+| Amazon S3 (bucket frontend) | Menyimpan `index.html`, `app.js`, `style.css` | Hosting statis paling murah. Dibaca CloudFront lewat OAC, tidak dibuka publik |
+| AWS Lambda (Node.js) | Seluruh logika API: routing, peran, validasi, akses data | Bayar per request, tanpa server untuk dikelola |
+| Lambda Function URL | Endpoint HTTPS Lambda yang menjadi origin CloudFront | API Gateway diblokir di sandbox |
+| Amazon S3 (bucket data) | Penyimpanan data, satu objek JSON per alat | DynamoDB diblokir di sandbox. S3 tahan lama dan konsisten langsung setelah ditulis (*strong read-after-write*) |
+| Amazon CloudWatch | Logs, metric filter error, Alarm | Otomatis untuk Lambda. Dipakai untuk deteksi kegagalan |
+| Amazon SNS | Mengirim email saat Alarm berbunyi | Notifikasi tanpa server tambahan |
 | AWS IAM (LabRole) | Izin Lambda mengakses S3 dan CloudWatch | IAM di Learner Lab read-only, jadi role yang tersedia dipakai |
 
 Layanan yang **diblokir** di sandbox (bukti di [`docs/evidence/02-dynamodb-denied.png`](docs/evidence/02-dynamodb-denied.png)
@@ -77,24 +97,26 @@ Desain referensi dari brief: API Gateway + Lambda + DynamoDB. Sandbox AWS Academ
 
 | Fungsi | Desain referensi | Desain aktual | Alasan | Konsekuensi |
 |---|---|---|---|---|
-| Endpoint HTTP | Amazon API Gateway | Lambda Function URL | API Gateway tidak bisa diakses di sandbox AWS Academy | Tidak ada throttling, usage plan, API key bawaan, atau WAF. Routing dan cek API key dilakukan di kode |
-| Compute | AWS Lambda | AWS Lambda (satu fungsi `items-api`) | Operasi CRUD sederhana cukup ditangani satu fungsi dengan percabangan berdasarkan method dan path | Satu fungsi memegang semua route, sehingga perlu dipecah jika kode membesar |
-| Penyimpanan | Amazon DynamoDB | Amazon S3 (satu file JSON per item) | DynamoDB tidak bisa dipakai di sandbox. S3 tersedia dan cukup untuk satu entitas | S3 bukan database: tidak ada query, filter, atau transaksi. `GET /items` = 1 list + 1 baca per item |
-| Log | CloudWatch Logs | CloudWatch Logs | Sesuai referensi | Tidak ada |
+| Endpoint HTTP | Amazon API Gateway | CloudFront + Lambda Function URL | API Gateway tidak bisa diakses di sandbox | Tidak ada throttling, usage plan, atau autentikasi bawaan. Routing dan cek peran dilakukan di kode |
+| Frontend | (tidak ada) | S3 privat + CloudFront (OAC) | Pola resmi AWS untuk situs statis tanpa membuka bucket ke publik | Setiap ubah frontend perlu unggah ulang + *invalidation* cache |
+| Compute | AWS Lambda | AWS Lambda (satu fungsi `items-api`) | Empat endpoint CRUD cukup ditangani satu fungsi. Tanpa API Gateway, memecah per route berarti satu URL per fungsi | Satu fungsi memegang semua route, perlu dipecah jika kode membesar |
+| Penyimpanan | Amazon DynamoDB | Amazon S3 (satu file JSON per item) | DynamoDB tidak bisa dipakai. S3 cukup untuk satu entitas | Tidak ada query atau filter. `GET /items` = 1 list + 1 baca per item |
+| Monitoring | CloudWatch Logs | CloudWatch Logs + metric filter + Alarm + SNS | Error perlu diketahui tanpa membuka log terus-menerus | Notifikasi lewat email, perlu konfirmasi langganan |
 | Izin | IAM role khusus | `LabRole` bawaan sandbox | Sandbox tidak mengizinkan pembuatan role | Izin lebih luas dari yang dibutuhkan |
 
 Keputusan tambahan di Week 14:
 
 | Keputusan | Keuntungan | Yang dikorbankan |
 |---|---|---|
-| **Conditional write S3** (`IfMatch` + ETag) saat PUT | Mencegah dua orang meminjam alat yang sama di detik yang sama (dulu *last write wins*) | Request yang kalah harus mencoba lagi (`409`) |
-| **Halaman web disajikan Lambda yang sama** | Satu origin, tidak perlu CORS, tidak perlu hosting terpisah | Halaman ikut terkena cold start Lambda |
-| **API key statis** di environment variable | Mudah, cocok dengan Function URL dan halaman browser | Bukan autentikasi per pengguna (lihat [bagian 9](#9-keamanan-dan-keterbatasan)) |
-| **S3 Versioning** | Item yang terhapus tidak sengaja bisa dipulihkan | Setiap versi lama ikut tersimpan. Cleanup harus menghapus semua versi |
+| **Pinjam/kembalikan terbuka untuk publik, kelola alat butuh API key** | Sesuai use case: mahasiswa bisa meminjam kapan saja tanpa admin. Aksi yang merusak (tambah/hapus) dilindungi | Tidak ada identitas per mahasiswa (lihat [bagian 9](#9-keamanan-dan-keterbatasan)) |
+| **Header rahasia CloudFront → Lambda** (`x-origin-verify`) | Function URL tidak bisa dipanggil langsung, semua lalu lintas lewat CloudFront | Rahasia bersama yang harus sama di CloudFront dan Lambda. Alternatif OAC untuk Lambda tidak dipakai karena mewajibkan klien mengirim hash body di setiap POST/PUT |
+| **Conditional write S3** (`IfMatch` + ETag) | Mencegah dua orang meminjam alat yang sama di detik yang sama (dulu *last write wins*) | Request yang kalah harus mencoba lagi (`409`) |
+| **NIM disamarkan untuk publik** | Daftar alat bisa publik tanpa membocorkan NIM lengkap | Pengelola harus masuk untuk melihat NIM utuh |
+| **S3 Versioning** pada bucket data | Item yang terhapus tidak sengaja bisa dipulihkan | Setiap versi lama ikut tersimpan. Cleanup harus menghapus semua versi |
 
 ## 4. Data entity
 
-Item, disimpan di S3 sebagai `items/{itemId}.json`.
+Item, disimpan di bucket data sebagai `items/{itemId}.json`.
 
 | Field | Tipe | Keterangan |
 |---|---|---|
@@ -102,9 +124,9 @@ Item, disimpan di S3 sebagai `items/{itemId}.json`.
 | itemName | String | Nama alat, 1–100 karakter |
 | status | String | `AVAILABLE` atau `BORROWED` |
 | borrowerName | String / null | Nama peminjam, `null` jika AVAILABLE |
-| borrowerNim | String / null | NIM peminjam, `null` jika AVAILABLE |
-| borrowedAt | String / null | Waktu pinjam, otomatis diisi saat meminjam, `null` jika AVAILABLE |
-| dueDate | String / null | Batas pengembalian, `null` jika AVAILABLE |
+| borrowerNim | String / null | NIM peminjam, `null` jika AVAILABLE. Publik hanya melihat 3 karakter terakhir |
+| borrowedAt | String / null | Waktu pinjam, diisi server, `null` jika AVAILABLE |
+| dueDate | String / null | Batas pengembalian (`YYYY-MM-DD`), `null` jika AVAILABLE |
 
 Contoh:
 ```json
@@ -113,7 +135,7 @@ Contoh:
   "itemName": "Arduino Uno",
   "status": "BORROWED",
   "borrowerName": "Mahasiswa Uji",
-  "borrowerNim": "000000",
+  "borrowerNim": "000123",
   "borrowedAt": "2026-12-08T08:00:00.000Z",
   "dueDate": "2026-12-12"
 }
@@ -121,54 +143,61 @@ Contoh:
 
 ## 5. Daftar endpoint API
 
-Base URL: `https://<id>.lambda-url.us-east-1.on.aws` (berubah setiap deployment).
+Base URL: `https://<id>.cloudfront.net` (berubah setiap deployment).
 
-| Method | Path | Header | Body (JSON) | Respons sukses |
+| Method | Path | Siapa | Body (JSON) | Respons sukses |
 |---|---|---|---|---|
-| `GET` | `/` | - | - | `200` halaman web HTML |
-| `POST` | `/items` | `x-api-key` | `{"itemName": "Arduino Uno"}` | `201` item baru (status `AVAILABLE`) |
-| `GET` | `/items` | `x-api-key` | - | `200` daftar semua item |
-| `PUT` | `/items/{itemId}` | `x-api-key` | Field yang diubah, lihat di bawah | `200` item setelah diubah |
-| `DELETE` | `/items/{itemId}` | `x-api-key` | - | `204` tanpa isi |
+| `GET` | `/items` | Publik | - | `200` daftar item (NIM disamarkan, utuh untuk pengelola) |
+| `PUT` | `/items/{itemId}` | Publik | Pinjam atau kembalikan, lihat di bawah | `200` item setelah diubah |
+| `POST` | `/items` | Pengelola | `{"itemName": "Arduino Uno"}` | `201` item baru (status `AVAILABLE`) |
+| `PUT` | `/items/{itemId}` | Pengelola | `{"itemName": "..."}` | `200` item setelah diubah |
+| `DELETE` | `/items/{itemId}` | Pengelola | - | `204` tanpa isi |
+
+"Pengelola" = mengirim header `x-api-key` yang benar. Kunci yang salah selalu ditolak `401`,
+juga di endpoint publik. Halaman web (`/`, `app.js`, `style.css`) disajikan CloudFront dari S3.
 
 Aturan `PUT`:
-* Meminjam: `{"status":"BORROWED","borrowerName":"...","borrowerNim":"...","dueDate":"..."}`.
-  Nama dan NIM wajib. `borrowedAt` otomatis diisi waktu sekarang jika tidak dikirim.
+* Meminjam: `{"status":"BORROWED","borrowerName":"...","borrowerNim":"...","dueDate":"YYYY-MM-DD"}`.
+  Nama dan NIM wajib, `dueDate` opsional. `borrowedAt` selalu diisi server.
 * Mengembalikan: `{"status":"AVAILABLE"}`. Data peminjam otomatis dikosongkan.
-* Mengubah nama: `{"itemName":"..."}`.
+* Mengubah nama (pengelola): `{"itemName":"..."}`.
 
 Kode error:
 
 | Kode | Arti |
 |---|---|
-| `400` | Body bukan JSON/objek, `itemName` kosong atau lebih dari 100 karakter, `status` bukan `AVAILABLE`/`BORROWED`, atau meminjam tanpa nama/NIM |
-| `401` | Header `x-api-key` tidak ada atau salah |
+| `400` | Body bukan JSON/objek, `itemName` kosong atau lebih dari 100 karakter, `status` tidak dikenal, meminjam tanpa nama/NIM, `dueDate` bukan `YYYY-MM-DD`, atau PUT tanpa `status`/`itemName` |
+| `401` | Aksi pengelola tanpa kunci, atau `x-api-key` salah |
+| `403` | Function URL dipanggil langsung, tanpa lewat CloudFront |
 | `404` | Path tidak dikenal atau item tidak ditemukan |
 | `405` | Method tidak didukung untuk path tersebut |
-| `409` | Item sedang dipinjam, atau baru saja diubah request lain bersamaan |
+| `409` | Meminjam alat yang sedang dipinjam, mengembalikan alat yang tidak dipinjam, atau diubah request lain bersamaan |
 | `500` | Kesalahan server (misalnya bucket tidak ditemukan atau `API_KEY` belum diset). Detail di CloudWatch Logs |
 
 Contoh dengan curl (Git Bash):
 ```bash
-URL=https://<id>.lambda-url.us-east-1.on.aws
-read -r -s -p "API key: " API_KEY; echo   # kunci tidak tampil di layar
+URL=https://<id>.cloudfront.net
 
-# tambah alat
+# publik: lihat dan pinjam
+curl "$URL/items"
+curl -X PUT "$URL/items/<itemId>" -H "Content-Type: application/json" \
+  -d '{"status":"BORROWED","borrowerName":"Mahasiswa Uji","borrowerNim":"000123"}'
+
+# pengelola: tambah alat
+read -r -s -p "API key: " API_KEY; echo   # kunci tidak tampil di layar
 curl -X POST "$URL/items" -H "x-api-key: $API_KEY" \
   -H "Content-Type: application/json" -d '{"itemName":"Multimeter"}'
-
-# pinjam alat
-curl -X PUT "$URL/items/<itemId>" -H "x-api-key: $API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"status":"BORROWED","borrowerName":"Mahasiswa Uji","borrowerNim":"000000"}'
 ```
 
 ## 6. Struktur repo dan dependensi
 
 ```
-lambda/index.mjs       Kode Lambda: routing, validasi, akses S3, halaman web
+frontend/index.html    Halaman web (CSP lewat meta tag)
+frontend/app.js        Logika halaman: daftar, pinjam, kembalikan, mode pengelola
+frontend/style.css     Tampilan
+lambda/index.mjs       Kode Lambda: cek asal, peran, validasi, akses S3
 lambda/package.json    Daftar dependensi dan metadata (ES module)
-test/curl-tests.sh     Uji otomatis API (fungsional, keamanan, validasi)
+test/curl-tests.sh     Uji otomatis lewat CloudFront (fungsional, peran, keamanan, validasi)
 docs/TESTING.md        Panduan dan hasil uji: persistensi, keamanan, gagal/pulih
 docs/demo-script.md    Kerangka naskah video demo
 docs/evidence/         Diagram desain Week 12 dan screenshot bukti (Week 14 di week14/)
@@ -178,52 +207,78 @@ docs/evidence/         Diagram desain Week 12 dan screenshot bukti (Week 14 di w
 |---|---|---|
 | Node.js (runtime Lambda) | 20 atau lebih baru (as-built: 26.x) | Dipilih saat membuat fungsi |
 | `@aws-sdk/client-s3` | v3 | **Sudah disediakan runtime Lambda**, tidak perlu `npm install` atau mengunggah `node_modules` |
-| `node:crypto` | bawaan Node.js | `randomUUID`, hash, dan perbandingan kunci |
-| `bash`, `curl` | - | Hanya untuk menjalankan `test/curl-tests.sh` (Git Bash di Windows) |
+| `node:crypto` | bawaan Node.js | `randomUUID`, hash, dan perbandingan rahasia |
+| Frontend | HTML/CSS/JS biasa | Tanpa framework dan tanpa proses build |
+| `bash`, `curl`, `openssl` | - | Untuk `test/curl-tests.sh` dan membuat kunci acak (Git Bash di Windows) |
 
 ## 7. Langkah deployment
 
 Semua langkah dilakukan manual lewat AWS Console di sandbox (region **us-east-1**).
-Deployment otomatis dari GitHub tidak dipakai karena IAM di sandbox read-only dan kredensialnya
-sementara. Semua resource terhapus saat sesi lab berakhir, jadi langkah ini diulang setiap sesi.
+Semua resource terhapus saat sesi lab berakhir, jadi langkah ini diulang setiap sesi (±30 menit,
+sebagian besar menunggu CloudFront aktif).
 
-**A. Buat bucket S3**
-1. S3 → *Create bucket*. Nama unik, misalnya `bucket-aga-peminjaman-serverless`.
-2. *Block all public access*: **tetap dicentang** (bucket harus privat).
-3. *Bucket Versioning*: **Enable** (dipakai untuk pemulihan data, lihat uji gagal/pulih B).
-4. *Default encryption*: SSE-S3 (bawaan). Klik *Create bucket*.
+Siapkan dua rahasia acak di Git Bash, simpan sementara di Notepad (**jangan** di folder repo):
+```bash
+openssl rand -hex 16   # untuk API_KEY (kunci pengelola)
+openssl rand -hex 16   # untuk ORIGIN_SECRET (header CloudFront -> Lambda)
+```
 
-**B. Buat fungsi Lambda**
-1. Lambda → *Create function* → *Author from scratch*.
-2. Nama `items-api`, runtime **Node.js 26.x** (atau versi terbaru yang tersedia).
-3. *Change default execution role* → *Use an existing role* → **LabRole**.
-4. *Create function*.
+**A. Bucket data**
+1. S3 → *Create bucket*. Nama unik, misalnya `aga-peminjaman-data`.
+2. *Block all public access*: **tetap dicentang**. *Bucket Versioning*: **Enable**. Encryption: SSE-S3 (bawaan).
 
-**C. Tempel kode**
-1. Tab *Code*: hapus isi `index.mjs`, tempel seluruh isi [`lambda/index.mjs`](lambda/index.mjs).
-2. Klik **Deploy**.
+**B. Fungsi Lambda**
+1. Lambda → *Create function* → *Author from scratch*. Nama `items-api`, runtime **Node.js** terbaru.
+2. *Change default execution role* → *Use an existing role* → **LabRole** → *Create function*.
+3. Tab *Code*: ganti isi `index.mjs` dengan [`lambda/index.mjs`](lambda/index.mjs) → **Deploy**.
+   (PowerShell: `Get-Content lambda\index.mjs -Raw | Set-Clipboard` untuk menyalin.)
+4. *Configuration → Environment variables*: `BUCKET_NAME` (bucket data), `API_KEY`, `ORIGIN_SECRET`.
+5. *Configuration → General configuration*: *Timeout* `15 sec`, memory `128 MB`.
+6. *Configuration → Function URL → Create*: *Auth type* **NONE**, invoke mode `BUFFERED`, CORS tidak dicentang.
+   Salin domainnya (`xxxx.lambda-url.us-east-1.on.aws`).
 
-**D. Konfigurasi**
-1. *Configuration → Environment variables → Edit*:
-   * `BUCKET_NAME` = nama bucket dari langkah A
-   * `API_KEY` = kunci acak baru, misalnya hasil `openssl rand -hex 16` di Git Bash.
-     **Jangan pernah menulis kunci ini di repo, dokumen, atau screenshot.**
-2. *Configuration → General configuration → Edit*: *Timeout* `15 sec`, memory `128 MB`
-   (bawaan 3 detik terlalu ketat untuk cold start + beberapa akses S3).
+**C. Bucket frontend**
+1. S3 → *Create bucket*, misalnya `aga-peminjaman-web`. *Block all public access* **tetap dicentang**.
+   Versioning tidak perlu. **Jangan** aktifkan *Static website hosting*.
+2. *Upload* tiga file dari folder [`frontend/`](frontend/): `index.html`, `app.js`, `style.css` (di root bucket).
 
-**E. Buat Function URL**
-1. *Configuration → Function URL → Create function URL*.
-2. *Auth type*: **NONE**, invoke mode `BUFFERED`. CORS: tidak perlu diaktifkan (halaman dan API satu origin).
-3. *Save*. Console otomatis membuat dua statement resource-based policy
-   (`InvokeFunctionUrl` dan `InvokeFunction`). Cek di *Configuration → Permissions*.
+**D. Distribusi CloudFront**
+1. CloudFront → *Create distribution*. Jika diminta memilih paket, pilih *Pay as you go*.
+2. Origin pertama: bucket frontend (`aga-peminjaman-web.s3.us-east-1.amazonaws.com`).
+   *Origin access*: **Origin access control settings** → buat OAC baru (bawaan) → izinkan Console
+   memperbarui bucket policy, atau salin policy yang diberikan ke bucket frontend
+   (*Permissions → Bucket policy*).
+3. *Default cache behavior*: *Viewer protocol policy* **Redirect HTTP to HTTPS**,
+   *Cache policy* `CachingOptimized`, *Response headers policy* `SecurityHeadersPolicy`.
+4. *Web Application Firewall*: jangan aktifkan. *Default root object*: `index.html`. → *Create distribution*.
+5. Tab *Origins → Create origin*: *Origin domain* = domain Function URL (tanpa `https://` dan `/`),
+   *Protocol* **HTTPS only**. *Add custom header*: nama `x-origin-verify`, nilai = `ORIGIN_SECRET`.
+6. Tab *Behaviors → Create behavior*:
+   * *Path pattern* `/items*`, *Origin* = origin Function URL
+   * *Viewer protocol policy* **Redirect HTTP to HTTPS**
+   * *Allowed HTTP methods* **GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE**
+   * *Cache policy* **CachingDisabled** (data selalu terbaru)
+   * *Origin request policy* **AllViewerExceptHostHeader** (meneruskan `x-api-key` dan body,
+     tetapi tidak meneruskan header `Host`, yang akan membuat Function URL menolak request)
+7. Tunggu *Last modified* berubah dari *Deploying* menjadi tanggal (5–10 menit).
+   Jika frontend diubah kemudian: unggah ulang file, lalu *Invalidations → Create* `/*`.
+
+**E. Monitoring dan notifikasi**
+1. SNS → *Topics → Create topic* → *Standard*, nama `items-api-alerts`.
+   *Create subscription* → protokol *Email* → alamat email → buka email dan klik **Confirm subscription**.
+2. Panggil API sekali (buka halaman) supaya log group `/aws/lambda/items-api` terbentuk.
+3. CloudWatch → *Log groups* → `/aws/lambda/items-api` → *Metric filters → Create metric filter*:
+   pattern `ERROR`, namespace `ItemsApi`, metric name `ServerErrors`, metric value `1`, default value `0`.
+4. Pilih metric filter itu → *Create alarm*: statistik *Sum*, periode *1 minute*,
+   kondisi **>= 1**, *Treat missing data* = *not breaching*, notifikasi ke topic `items-api-alerts`.
 
 **F. Verifikasi**
-1. Buka Function URL di browser, ketik API key, tambah satu alat.
-2. Jalankan uji otomatis:
+1. Buka `https://<id>.cloudfront.net`: daftar alat tampil. Buka *Pengelola lab*, masukkan `API_KEY`, tambah satu alat, lalu pinjam dan kembalikan.
+2. Jalankan uji otomatis (harus berakhir dengan `0 gagal`):
    ```bash
-   bash test/curl-tests.sh https://<id>.lambda-url.us-east-1.on.aws
+   FUNCTION_URL=https://<id>.lambda-url.us-east-1.on.aws \
+     bash test/curl-tests.sh https://<id>.cloudfront.net
    ```
-   Skrip meminta API key tanpa menampilkannya, dan harus berakhir dengan `0 gagal`.
 
 ## 8. Pengujian
 
@@ -232,58 +287,70 @@ Panduan langkah demi langkah dan hasilnya ada di [`docs/TESTING.md`](docs/TESTIN
 | Jenis uji | Cara | Bukti |
 |---|---|---|
 | Fungsional (CRUD, pinjam, kembalikan) | `test/curl-tests.sh` + halaman web | `docs/evidence/week14/` |
-| Keamanan | Tanpa/salah API key → `401`; akses langsung objek S3 → `AccessDenied`; nama alat berisi HTML tampil sebagai teks; validasi input → `400` | idem |
-| Persistensi data | Deploy ulang kode Lambda, lalu data tetap ada | idem |
-| Gagal/pulih A: konfigurasi rusak | `BUCKET_NAME` salah → `500` + error di CloudWatch → diperbaiki → data utuh | idem |
+| Keamanan | Aksi pengelola tanpa/salah kunci → `401`; Function URL langsung → `403`; URL objek S3 → `AccessDenied`; NIM disamarkan; nama alat berisi HTML tampil sebagai teks; validasi input → `400` | idem |
+| Persistensi data | Deploy ulang kode Lambda, data tetap ada | idem |
+| Gagal/pulih A: konfigurasi rusak | `BUCKET_NAME` salah → `500` → error di CloudWatch → **email Alarm** → diperbaiki → data utuh | idem |
 | Gagal/pulih B: data terhapus | Hapus item → pulihkan dari S3 Versioning → item kembali | idem |
 | Konkurensi | Dua request pinjam bersamaan → satu `200`, satu `409` | idem |
 
-Bukti deployment awal (Week 12) ada di [`docs/evidence/`](docs/evidence/).
+Sebelum sesi lab, kode juga diuji di laptop dengan S3 tiruan dan server lokal yang meniru
+CloudFront (lihat bagian akhir `docs/TESTING.md`). Bukti deployment Week 12 ada di [`docs/evidence/`](docs/evidence/).
 
 ## 9. Keamanan dan keterbatasan
 
 Yang diterapkan:
-* **Bucket S3 privat**: Block Public Access aktif. Hanya Lambda (lewat LabRole) yang bisa membaca dan menulis.
-* **Enkripsi**: HTTPS bawaan Function URL (data terenkripsi saat dikirim) dan SSE-S3 (saat disimpan).
-* **API key** di header `x-api-key` untuk semua rute `/items`, termasuk `GET`, karena data memuat nama dan NIM peminjam.
-  * Kunci hanya ada di environment variable Lambda, tidak di kode atau repo.
-  * *Fail-closed*: jika `API_KEY` belum diset, semua request ditolak (`500`), bukan dibiarkan terbuka.
-  * Dibandingkan dalam waktu konstan (`timingSafeEqual`) agar tidak bisa ditebak lewat selisih waktu respons.
-  * Halaman web meminta pengguna mengetik kunci dan hanya menyimpannya di memori tab (tidak di `localStorage`).
+* **Kedua bucket privat** (Block Public Access aktif).
+  * Bucket data hanya bisa diakses Lambda lewat LabRole. Bucket ini menyimpan nama dan NIM, jadi jika dibuka publik siapa pun bisa membaca semua data dan melewati seluruh aturan di Lambda.
+  * Bucket frontend hanya bisa dibaca distribusi CloudFront ini (OAC + bucket policy).
+* **Satu pintu masuk.** Lambda menolak request tanpa header `x-origin-verify` yang benar (`403`).
+* **Dua peran.**
+  * Publik hanya bisa melihat, meminjam, dan mengembalikan.
+  * Tambah, ganti nama, dan hapus alat membutuhkan API key pengelola:
+    * Kunci hanya ada di environment variable Lambda, tidak di kode atau repo.
+    * *Fail-closed*: jika `API_KEY` belum diset, aksi pengelola ditolak (`500`), bukan dibiarkan terbuka.
+    * Dibandingkan dalam waktu konstan (`timingSafeEqual`).
+    * Halaman meminta pengelola mengetik kunci dan hanya menyimpannya di memori tab (tidak di `localStorage`).
+* **Privasi.** NIM disamarkan (`***123`) untuk publik. `borrowedAt` diisi server, bukan klien.
+* **Enkripsi.** HTTPS dari pengguna ke CloudFront dan dari CloudFront ke Lambda. SSE-S3 untuk data yang disimpan.
 * **Validasi input** pada semua field dan format `itemId`.
-* **Perlindungan XSS**: halaman memasukkan teks dengan `textContent`, ditambah header
-  `Content-Security-Policy` yang hanya mengizinkan script dan style milik halaman sendiri.
-* **Pinjam ganda dicegah**: PUT memakai conditional write S3, jadi dua request bersamaan tidak bisa sama-sama lolos.
-* **Tidak ada kredensial di repo**: `.gitignore` mengabaikan `.env` dan file kredensial.
+* **Perlindungan XSS.**
+  * Teks dimasukkan dengan `textContent`.
+  * CSP hanya mengizinkan script, style, dan fetch dari domain sendiri.
+  * `SecurityHeadersPolicy` CloudFront menambah HSTS, `X-Frame-Options`, dan `nosniff`.
+* **Pinjam ganda dicegah** dengan conditional write S3.
+* **Tidak ada kredensial di repo.** `.gitignore` mengabaikan `.env` dan file kredensial.
 
 Keterbatasan (diakui, bukan diabaikan):
-* **API key bukan autentikasi sungguhan.** Satu kunci dipakai bersama. Tidak ada identitas
-  per pengguna, tidak ada hak akses berbeda, dan siapa pun yang tahu kuncinya punya akses penuh.
-  Kunci juga terlihat oleh siapa pun yang bisa membuka konfigurasi Lambda di Console.
-  Solusi produksi: Amazon Cognito atau Function URL dengan auth `AWS_IAM`.
-* **Tidak ada rate limiting.** Function URL publik bisa dipanggil berulang-ulang. Request
-  dengan kunci salah tetap menjalankan Lambda (dan tetap dihitung biaya). API Gateway/WAF bisa mengatasi ini.
+* **Tidak ada identitas per mahasiswa.** Siapa pun bisa meminjam atas nama palsu atau
+  mengembalikan alat yang dipinjam orang lain. Ini konsekuensi dari "pinjam kapan saja tanpa admin" tanpa sistem login.
+  Solusi produksi: login SSO kampus atau Amazon Cognito, lalu nama/NIM diambil dari token, bukan diketik.
+* **API key pengelola bukan autentikasi sungguhan.** Satu kunci dipakai bersama tanpa identitas per pengelola,
+  dan terlihat oleh siapa pun yang bisa membuka konfigurasi Lambda.
+* **`ORIGIN_SECRET` adalah rahasia bersama.** Siapa pun yang mengetahuinya bisa memanggil Function URL langsung.
+* **Tidak ada rate limiting.** AWS WAF dan API Gateway tidak tersedia di sandbox, sehingga request berulang tetap menjalankan Lambda.
 * **`LabRole` berizin luas.** Ini batasan sandbox. Di lingkungan nyata dipakai role dengan prinsip least privilege.
 * **`GET /items` tidak berskala** untuk ribuan item (satu baca per item, tanpa paginasi).
 * **Cold start.** Request pertama setelah idle lebih lambat (terukur Init Duration 388 ms di Week 12).
-* **Memori hampir penuh.** Pemakaian tercatat 112 MB dari 128 MB. Naikkan memori jika data bertambah.
 * **Tidak ada riwayat peminjaman.** Hanya status terakhir yang disimpan.
-* Deployment manual lewat Console karena batasan sandbox, bukan infrastruktur sebagai kode.
+* Deployment manual lewat Console, belum infrastruktur sebagai kode.
 
 ## 10. Rencana pengembangan
 
-- Menambah entitas Loan untuk mencatat riwayat peminjaman.
-- Mengganti penyimpanan ke DynamoDB (atau RDS bila perlu SQL) agar bisa query dan memakai kondisi atomik bawaan.
-- Menambah API Gateway dengan autentikasi per pengguna (Amazon Cognito) dan throttling.
-- Memakai IAM role dengan izin minimum.
-- Infrastruktur sebagai kode (AWS SAM/CloudFormation) agar deployment bisa diulang otomatis.
+- Login mahasiswa (SSO kampus / Amazon Cognito) agar peminjam terverifikasi dan bisa mengembalikan hanya alat miliknya.
+- Menambah entitas Loan untuk mencatat riwayat peminjaman, serta pengingat jatuh tempo lewat SNS.
+- Mengganti penyimpanan ke DynamoDB agar bisa query dan memakai kondisi atomik bawaan.
+- API Gateway atau AWS WAF untuk throttling, dan IAM role dengan izin minimum.
+- Infrastruktur sebagai kode (CloudFormation tersedia di sandbox) agar deployment tiap sesi otomatis.
 
 ## 11. Langkah cleanup
 
 Lakukan setelah semua bukti dan rekaman video selesai:
-1. **Lambda** → `items-api` → *Actions → Delete*. Function URL ikut terhapus.
-2. **S3** → bucket → *Empty*. Karena versioning aktif, *Empty* menghapus **semua versi
-   dan delete marker** (ketik `permanently delete` untuk konfirmasi). Lalu *Delete* bucket.
-3. **CloudWatch** → *Log groups* → `/aws/lambda/items-api` → *Delete*.
-4. Screenshot daftar Lambda dan S3 yang sudah kosong sebagai bukti.
-5. Klik **End Lab** di halaman Learner Lab.
+1. **CloudFront** → distribusi → *Disable*, tunggu selesai (beberapa menit), lalu *Delete*.
+   Hapus juga OAC-nya di *Origin access*.
+2. **Lambda** → `items-api` → *Actions → Delete*. Function URL ikut terhapus.
+3. **S3** → kedua bucket → *Empty* lalu *Delete*. Untuk bucket data (versioning aktif), *Empty*
+   menghapus **semua versi dan delete marker** (ketik `permanently delete`).
+4. **CloudWatch** → *Alarms* → hapus alarm. *Log groups* → `/aws/lambda/items-api` → *Delete* (metric filter ikut terhapus).
+5. **SNS** → hapus subscription dan topic `items-api-alerts`.
+6. Screenshot daftar CloudFront, Lambda, dan S3 yang sudah kosong sebagai bukti.
+7. Klik **End Lab** di halaman Learner Lab.

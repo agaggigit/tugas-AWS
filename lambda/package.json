@@ -1,7 +1,7 @@
 {
   "name": "items-api",
   "version": "1.0.0",
-  "description": "Sistem Peminjaman Alat Kampus Serverless: AWS Lambda (Function URL) + Amazon S3",
+  "description": "Sistem Peminjaman Alat Kampus Serverless: API Lambda di balik CloudFront, data di Amazon S3",
   "private": true,
   "type": "module",
   "main": "index.mjs",
