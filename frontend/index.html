@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Hanya script/style dari origin sendiri, fetch hanya ke origin sendiri (lapisan kedua melawan XSS). -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Peminjaman Alat Kampus</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Peminjaman Alat Kampus</h1>
+  <p class="sub">Lihat ketersediaan dan pinjam alat kapan saja, tanpa menunggu jam layanan.</p>
+</header>
+
+<main>
+  <div class="bar">
+    <span id="count">Memuat…</span>
+    <button id="refresh" type="button" class="ghost">Muat ulang</button>
+  </div>
+  <p id="msg" role="status"></p>
+  <table>
+    <thead>
+      <tr><th>Nama alat</th><th>Status</th><th>Peminjam</th><th>Jatuh tempo</th><th>Aksi</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p id="empty" class="muted" hidden>Belum ada alat terdaftar.</p>
+
+  <details id="admin">
+    <summary>Pengelola lab</summary>
+    <form id="keyForm">
+      <label>API key pengelola
+        <input id="key" type="password" autocomplete="off" required>
+      </label>
+      <button type="submit">Masuk</button>
+    </form>
+    <div id="adminPanel" hidden>
+      <p class="ok">Masuk sebagai pengelola. Tombol Ubah nama dan Hapus muncul di tabel.
+        <button id="logout" type="button" class="ghost">Keluar</button></p>
+      <form id="addForm">
+        <label>Tambah alat
+          <input id="name" placeholder="mis. Arduino Uno" maxlength="100" required>
+        </label>
+        <button type="submit">Tambah</button>
+      </form>
+    </div>
+  </details>
+</main>
+
+<dialog id="borrowDialog">
+  <form id="borrowForm">
+    <h2>Pinjam <span id="borrowItem"></span></h2>
+    <label>Nama <input id="bName" maxlength="100" required></label>
+    <label>NIM <input id="bNim" maxlength="100" required></label>
+    <label>Jatuh tempo <input id="bDue" type="date" required></label>
+    <div class="actions">
+      <button type="button" class="ghost" data-close>Batal</button>
+      <button type="submit">Pinjam</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="renameDialog">
+  <form id="renameForm">
+    <h2>Ubah nama alat</h2>
+    <label>Nama baru <input id="newName" maxlength="100" required></label>
+    <div class="actions">
+      <button type="button" class="ghost" data-close>Batal</button>
+      <button type="submit">Simpan</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirmDialog">
+  <form id="confirmForm">
+    <p id="confirmText"></p>
+    <div class="actions">
+      <button type="button" class="ghost" data-close>Batal</button>
+      <button type="submit" id="confirmYes">Ya</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
