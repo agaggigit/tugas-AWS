@@ -46,6 +46,12 @@ async function readEntry(id) {
 
 const readItem = async (id) => (await readEntry(id))?.item ?? null;
 
+// Daftar alat bisa dilihat siapa saja, jadi NIM peminjam disamarkan untuk
+// pengunjung biasa (hanya 3 karakter terakhir yang terlihat). Pengelola melihat utuh.
+const maskNim = (nim) => (nim ? "*".repeat(Math.max(nim.length - 3, 0)) + nim.slice(-3) : nim);
+const forRole = (item, role) =>
+  role === "admin" ? item : { ...item, borrowerNim: maskNim(item.borrowerNim) };
+
 // ifMatch: tulis hanya jika objek di S3 masih ber-ETag sama seperti saat dibaca
 // (conditional write). Kalau sudah diubah request lain, S3 menolak dengan 412.
 async function writeItem(item, ifMatch) {
@@ -156,7 +162,7 @@ export const handler = async (event) => {
       const list = await s3.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: "items/" }));
       const ids = (list.Contents ?? []).map((o) => o.Key.slice("items/".length, -".json".length));
       const items = await Promise.all(ids.map(readItem));
-      return res(200, items.filter(Boolean));
+      return res(200, items.filter(Boolean).map((it) => forRole(it, role)));
     }
 
     // POST /items : tambah alat baru (pengelola)
@@ -225,7 +231,7 @@ export const handler = async (event) => {
         if (isWriteConflict(e)) return res(409, { message: "Item baru saja diubah request lain, coba lagi" });
         throw e;
       }
-      return res(200, updated);
+      return res(200, forRole(updated, role));
     }
 
     // DELETE /items/{id} : hapus alat (pengelola)
