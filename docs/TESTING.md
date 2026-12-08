@@ -6,16 +6,18 @@ Semua screenshot disimpan di `docs/evidence/week14/` dengan nama sesuai nomor di
 ## Aturan screenshot (wajib)
 * **Crop bilah atas AWS Console** (Account ID dan nama pengguna) sebelum menyimpan.
   Account ID juga muncul di address bar dan di ARN, jadi crop atau blur bagian itu juga.
-* **Jangan pernah menampilkan nilai `API_KEY`.** Di halaman environment variables,
-  blur nilainya. Di terminal, biarkan skrip meminta kunci secara tersembunyi.
-* Pakai data palsu untuk peminjam (misalnya NIM `000000`), bukan data asli.
+* **Jangan pernah menampilkan nilai `API_KEY` maupun `ORIGIN_SECRET`.** Di halaman environment
+  variables dan custom header origin CloudFront, blur nilainya. Di terminal, biarkan skrip meminta kunci secara tersembunyi.
+* Pakai data palsu untuk peminjam (misalnya NIM `000123`), bukan data asli. Alamat email di SNS juga diblur.
+* Rekam di jendela Incognito supaya pesan ekstensi browser tidak ikut muncul di Console.
 
 ## Persiapan
 1. Deploy sesuai [README bagian 7](../README.md#7-langkah-deployment).
-2. Simpan Function URL di variabel shell (Git Bash):
+2. Simpan URL di variabel shell (Git Bash):
    ```bash
-   URL=https://<id>.lambda-url.us-east-1.on.aws
-   read -r -s -p "API key: " API_KEY; echo; export API_KEY
+   URL=https://<id>.cloudfront.net
+   FUNCTION_URL=https://<id>.lambda-url.us-east-1.on.aws
+   read -r -s -p "API key: " API_KEY; echo; export API_KEY FUNCTION_URL
    mkdir -p docs/evidence/week14
    ```
 
@@ -24,29 +26,33 @@ Semua screenshot disimpan di `docs/evidence/week14/` dengan nama sesuai nomor di
 ## 1. Bukti deployment
 | No | File | Yang ditampilkan |
 |---|---|---|
-| 01 | `01-s3-bucket-private.png` | Tab *Permissions* bucket: Block all public access **On** |
-| 02 | `02-s3-versioning-encryption.png` | Tab *Properties*: Versioning **Enabled**, Default encryption SSE-S3 |
-| 03 | `03-lambda-overview.png` | Halaman fungsi `items-api` + Function URL |
-| 04 | `04-lambda-runtime-role.png` | Runtime Node.js dan execution role **LabRole** |
-| 05 | `05-lambda-env-vars.png` | `BUCKET_NAME` terlihat, nilai `API_KEY` **diblur** |
-| 06 | `06-function-url-config.png` | Auth type NONE |
+| 01 | `01-s3-buckets.png` | Dua bucket (data dan frontend), keduanya *Block all public access* **On** |
+| 02 | `02-s3-data-versioning.png` | Bucket data: Versioning **Enabled**, Default encryption SSE-S3 |
+| 03 | `03-s3-frontend-policy.png` | Bucket frontend: bucket policy OAC (principal `cloudfront.amazonaws.com`, kondisi `AWS:SourceArn` distribusi) |
+| 04 | `04-lambda-overview.png` | Fungsi `items-api`, runtime Node.js, role **LabRole** |
+| 05 | `05-lambda-env-vars.png` | `BUCKET_NAME` terlihat, nilai `API_KEY` dan `ORIGIN_SECRET` **diblur** |
+| 06 | `06-cloudfront-origins.png` | Dua origin: bucket frontend (OAC) dan Function URL (custom header, nilai diblur) |
+| 07 | `07-cloudfront-behaviors.png` | `/items*` → Function URL (CachingDisabled, AllViewerExceptHostHeader), *Default* → S3 |
+| 08 | `08-alarm-sns.png` | Alarm `ServerErrors` + topic SNS dengan subscription *Confirmed* |
 
 ## 2. Uji fungsional
 | No | File | Langkah |
 |---|---|---|
-| 07 | `07-web-ui.png` | Buka Function URL di browser, ketik API key, tambah 2–3 alat, pinjam satu |
-| 08 | `curl-output.txt` + `08-curl-tests.png` | `bash test/curl-tests.sh "$URL" \| tee docs/evidence/week14/curl-output.txt`. Harus `0 gagal` |
-| 09 | `09-s3-objects.png` | Folder `items/` di bucket berisi file `.json` |
-| 10 | `10-s3-object-content.png` | Isi salah satu objek (*Open* / *Download*) |
+| 09 | `09-web-public.png` | Buka URL CloudFront: daftar alat tampil tanpa kunci. Klik **Pinjam**, isi nama/NIM palsu → status *Dipinjam*, NIM tampil `***123` |
+| 10 | `10-web-admin.png` | Buka *Pengelola lab*, masukkan kunci, tambah alat, lihat tombol *Ubah nama*/*Hapus* dan NIM utuh |
+| 11 | `curl-output.txt` + `11-curl-tests.png` | `bash test/curl-tests.sh "$URL" \| tee docs/evidence/week14/curl-output.txt`. Harus `0 gagal` (26 uji karena `FUNCTION_URL` diset) |
+| 12 | `12-s3-objects.png` | Folder `items/` di bucket data berisi file `.json`, dan isi salah satu objek |
 
 ## 3. Uji keamanan
 | No | File | Langkah | Hasil yang diharapkan |
 |---|---|---|---|
-| 11 | (di `curl-output.txt`) | Bagian "Keamanan" skrip: tanpa kunci, kunci salah | `401` |
-| 12 | `12-s3-direct-access-denied.png` | Di S3, buka objek → salin *Object URL* (bukan *Open*) → tempel di tab browser baru | XML `AccessDenied`: bucket tidak bisa diakses publik |
-| 13 | `13-xss-rendered-as-text.png` | Di halaman web, tambah alat bernama `<img src=x onerror=alert(1)>` | Tampil sebagai teks biasa, tidak ada popup |
-| 14 | (di `curl-output.txt`) | Bagian "Validasi input" skrip | `400` / `404` / `405` |
-| 15 | `15-csp-header.png` | DevTools → *Network* → request `/` → *Response Headers* | Ada `content-security-policy` |
+| 13 | (di `curl-output.txt`) | Bagian "Keamanan" skrip: tambah/ubah nama/hapus tanpa kunci, kunci salah, Function URL langsung | `401` dan `403` |
+| 14 | `14-s3-direct-access-denied.png` | Di bucket data, buka objek → salin *Object URL* → tempel di tab baru. Ulangi untuk `index.html` di bucket frontend | XML `AccessDenied` untuk keduanya: bucket tidak publik, hanya bisa lewat Lambda/CloudFront |
+| 15 | `15-function-url-direct.png` | Buka Function URL + `/items` langsung di browser | `{"message":"Akses harus melalui CloudFront"}` |
+| 16 | `16-xss-rendered-as-text.png` | Sebagai pengelola, tambah alat bernama `<img src=x onerror=alert(1)>` | Tampil sebagai teks biasa, tidak ada popup |
+| 17 | `17-security-headers.png` | DevTools → *Network* → request dokumen `/` → *Response Headers* | `strict-transport-security`, `x-frame-options`, `x-content-type-options` dari CloudFront. CSP ada di `<meta>` halaman |
+
+Validasi input (`400`/`404`/`405`) tercakup di bagian "Validasi input" pada `curl-output.txt`.
 
 ## 4. Uji persistensi data
 Tujuan: membuktikan data tidak hilang saat kode Lambda diganti, karena data ada di S3, bukan di Lambda.
@@ -63,8 +69,8 @@ Tujuan: membuktikan data tidak hilang saat kode Lambda diganti, karena data ada 
    diff <(tr -d '\n' < docs/evidence/week14/persist-before.json) \
         <(tr -d '\n' < docs/evidence/week14/persist-after.json) && echo "DATA SAMA"
    ```
-4. Screenshot `16-persistence.png`: terminal yang menampilkan `DATA SAMA`, dan
-   `17-persistence-cold-start.png`: CloudWatch log stream baru dengan baris `Init Duration` (bukti instance baru).
+4. Screenshot `18-persistence.png`: terminal yang menampilkan `DATA SAMA`, dan
+   `19-persistence-cold-start.png`: CloudWatch log stream baru dengan baris `Init Duration` (bukti instance baru).
 
 ## 5. Uji gagal/pulih A: konfigurasi rusak
 Skenario: operator salah mengetik nama bucket saat mengubah konfigurasi.
@@ -72,52 +78,54 @@ Skenario: operator salah mengetik nama bucket saat mengubah konfigurasi.
 | Langkah | Tindakan | Bukti |
 |---|---|---|
 | 1 | Catat kondisi awal: `curl -s -H "x-api-key: $API_KEY" "$URL/items" > docs/evidence/week14/failA-before.json` | |
-| 2 | Ubah env var `BUCKET_NAME` menjadi `bucket-yang-tidak-ada-xyz` → *Save* | `18-failA-env-broken.png` |
-| 3 | `curl -s -w "\nHTTP %{http_code}\n" -H "x-api-key: $API_KEY" "$URL/items"` | `19-failA-http-500.png` (`HTTP 500`, pesan generik tanpa detail internal) |
-| 4 | CloudWatch → log group `/aws/lambda/items-api` → stream terbaru | `20-failA-cloudwatch-error.png` (`NoSuchBucket`) |
-| 5 | Kembalikan `BUCKET_NAME` ke nama yang benar → *Save* | |
-| 6 | `curl -s -H "x-api-key: $API_KEY" "$URL/items" > docs/evidence/week14/failA-after.json` lalu bandingkan dengan `diff` seperti di bagian 4 | `21-failA-recovered.png` (`HTTP 200` + `DATA SAMA`) |
+| 2 | Ubah env var `BUCKET_NAME` menjadi `bucket-yang-tidak-ada-xyz` → *Save* | `20-failA-env-broken.png` |
+| 3 | `curl -s -w "\nHTTP %{http_code}\n" "$URL/items"`, dan buka halaman web | `21-failA-http-500.png` (`HTTP 500`, pesan generik tanpa detail internal; halaman menampilkan "Gagal memuat data") |
+| 4 | CloudWatch → log group `/aws/lambda/items-api` → stream terbaru | `22-failA-cloudwatch-error.png` (`NoSuchBucket`) |
+| 5 | Tunggu 1–2 menit: alarm berubah ke *In alarm* dan email SNS masuk | `23-failA-alarm-email.png` (status alarm + email, alamat diblur) |
+| 6 | Kembalikan `BUCKET_NAME` ke nama yang benar → *Save* | |
+| 7 | `curl -s -H "x-api-key: $API_KEY" "$URL/items" > docs/evidence/week14/failA-after.json` lalu bandingkan dengan `diff` seperti di bagian 4. Alarm kembali *OK* setelah beberapa menit | `24-failA-recovered.png` (`HTTP 200` + `DATA SAMA`) |
 
 Penjelasan: Lambda gagal, tetapi data di S3 tidak tersentuh. API tidak membocorkan
-detail error ke pengguna (hanya "Internal server error"), sedangkan detailnya tercatat
-di CloudWatch untuk operator. Pemulihan = memperbaiki konfigurasi, tanpa memulihkan data.
+detail error ke pengguna (hanya "Internal server error"). Detailnya tercatat di CloudWatch,
+dan operator diberi tahu lewat email tanpa harus memantau log. Pemulihan = memperbaiki konfigurasi, tanpa memulihkan data.
 
 ## 6. Uji gagal/pulih B: data terhapus tidak sengaja
-Skenario: seseorang menghapus alat yang seharusnya tidak dihapus.
+Skenario: pengelola menghapus alat yang seharusnya tidak dihapus.
 
 | Langkah | Tindakan | Bukti |
 |---|---|---|
 | 1 | Pilih satu alat, catat `itemId`-nya | |
-| 2 | `curl -s -o /dev/null -w "%{http_code}\n" -X DELETE -H "x-api-key: $API_KEY" "$URL/items/<itemId>"` → `204`. `GET /items` tidak lagi memuat alat itu | `22-failB-deleted.png` |
-| 3 | S3 → bucket → folder `items/` → aktifkan **Show versions**. Terlihat *Delete marker* di atas versi lama | `23-failB-versions.png` |
+| 2 | Hapus lewat halaman (mode pengelola) atau `curl -s -o /dev/null -w "%{http_code}\n" -X DELETE -H "x-api-key: $API_KEY" "$URL/items/<itemId>"` → `204`. Alat hilang dari daftar | `25-failB-deleted.png` |
+| 3 | S3 → bucket data → folder `items/` → aktifkan **Show versions**. Terlihat *Delete marker* di atas versi lama | `26-failB-versions.png` |
 | 4 | Centang **delete marker** (bukan versi datanya) → *Delete* → konfirmasi | |
-| 5 | `GET /items` lagi: alat kembali dengan data yang sama | `24-failB-restored.png` |
+| 5 | Muat ulang halaman / `GET /items`: alat kembali dengan data yang sama | `27-failB-restored.png` |
 
 Penjelasan: dengan versioning, `DeleteObject` tidak benar-benar menghapus data. S3 hanya
 menaruh *delete marker*. Menghapus marker itu membuat versi lama kembali menjadi versi terkini.
 
 ## 7. Uji konkurensi (pinjam ganda)
-Dua request pinjam dikirim bersamaan untuk alat yang sama (status `AVAILABLE`):
+Dua request pinjam dikirim bersamaan untuk alat yang sama (status `AVAILABLE`), tanpa kunci (sebagai publik):
 ```bash
 ID=<itemId alat yang AVAILABLE>
 for who in 1 2; do
   curl -s -w "  HTTP %{http_code}\n" -X PUT "$URL/items/$ID" \
-    -H "x-api-key: $API_KEY" -H "Content-Type: application/json" \
+    -H "Content-Type: application/json" \
     -d "{\"status\":\"BORROWED\",\"borrowerName\":\"Peminjam $who\",\"borrowerNim\":\"00000$who\"}" &
 done; wait
 ```
-Hasil yang diharapkan: tepat satu `HTTP 200` dan satu `HTTP 409`. Screenshot `25-concurrency.png`.
+Hasil yang diharapkan: tepat satu `HTTP 200` dan satu `HTTP 409`. Screenshot `28-concurrency.png`.
 
 Catatan jujur: kalau request kedua tiba setelah yang pertama selesai, `409` datang dari
 cek status biasa ("Item sedang dipinjam"). Kalau keduanya benar-benar bersamaan, `409`
 datang dari conditional write S3 ("Item baru saja diubah request lain"). Keduanya mencegah
-pinjam ganda. Pesan yang muncul dicatat di bagian hasil di bawah. Ulangi beberapa kali kalau perlu.
+pinjam ganda. Pesan yang muncul dicatat di bagian hasil di bawah.
 
 ## 8. Cleanup
 | No | File | Yang ditampilkan |
 |---|---|---|
-| 26 | `26-cleanup-lambda.png` | Daftar fungsi Lambda tanpa `items-api` |
-| 27 | `27-cleanup-s3.png` | Daftar bucket tanpa bucket proyek |
+| 29 | `29-cleanup-cloudfront.png` | Daftar distribusi CloudFront kosong |
+| 30 | `30-cleanup-lambda.png` | Daftar fungsi Lambda tanpa `items-api` |
+| 31 | `31-cleanup-s3.png` | Daftar bucket tanpa bucket proyek |
 
 ---
 
@@ -132,9 +140,16 @@ pinjam ganda. Pesan yang muncul dicatat di bagian hasil di bawah. Ulangi beberap
 | Konkurensi | _belum_ | Pesan 409 yang muncul: |
 | Cleanup | _belum_ | |
 
+Gladi pertama (8 Des 2026, arsitektur lama tanpa CloudFront): skrip curl 18/18 lulus di AWS,
+uji konkurensi menghasilkan `200` + `409` ("Item sedang dipinjam").
+
 ## Uji lokal sebelum deploy
-Sebelum sesi lab, kode diuji di laptop dengan S3 tiruan (in-memory) dan server HTTP yang
-meniru Function URL: 24 kasus unit (termasuk fail-closed tanpa `API_KEY`, bucket salah → 500,
-dan dua PUT bersamaan → 200 + 409), `test/curl-tests.sh` (18/18 lulus), serta halaman web di
-browser (tambah, pinjam, kembalikan, hapus, nama XSS tampil sebagai teks).
+Sebelum sesi lab, kode diuji di laptop dengan S3 tiruan (in-memory) dan server lokal yang meniru
+CloudFront (file statis dari `frontend/`, `/items` diteruskan ke handler Lambda dengan header asal):
+* 44 kasus unit, termasuk peran publik/pengelola, penyamaran NIM, header asal salah → `403`,
+  fail-closed tanpa `API_KEY`, bucket salah → `500`, dan dua PUT bersamaan → `200` + `409`.
+* `test/curl-tests.sh`: 25/25 lulus.
+* Halaman web di browser: pinjam, kembalikan, masuk pengelola (kunci salah ditolak), tambah, ubah nama,
+  hapus, nama XSS tampil sebagai teks, tanpa pelanggaran CSP di Console.
+
 Uji lokal tidak menggantikan uji di AWS. Bukti resmi tetap dari sesi lab di atas.
