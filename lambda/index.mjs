@@ -4,22 +4,32 @@ import {
 } from "@aws-sdk/client-s3";
 import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 
+// Semua nilai rahasia diisi di Environment variables Lambda, TIDAK pernah ditulis di kode.
 const s3 = new S3Client({});
 const BUCKET = process.env.BUCKET_NAME;
-const API_KEY = process.env.API_KEY; // diisi di Console Lambda, TIDAK pernah ditulis di kode
+const API_KEY = process.env.API_KEY;             // kunci pengelola (tambah/ubah nama/hapus alat)
+const ORIGIN_SECRET = process.env.ORIGIN_SECRET; // header rahasia yang ditambahkan CloudFront
 const keyOf = (id) => `items/${id}.json`;
 
-// Bandingkan kunci dalam waktu konstan. Kedua sisi di-hash dulu supaya
+if (!ORIGIN_SECRET) {
+  console.warn("ORIGIN_SECRET belum diset: Function URL bisa dipanggil langsung tanpa CloudFront");
+}
+
+// Bandingkan rahasia dalam waktu konstan. Kedua sisi di-hash dulu supaya
 // panjangnya selalu sama (syarat timingSafeEqual).
-function keyMatches(given) {
+function secretMatches(given, expected) {
   const a = createHash("sha256").update(String(given)).digest();
-  const b = createHash("sha256").update(API_KEY).digest();
+  const b = createHash("sha256").update(String(expected)).digest();
   return timingSafeEqual(a, b);
 }
 
 const res = (statusCode, data) => ({
   statusCode,
-  headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" },
+  headers: {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  },
   body: data === undefined ? "" : JSON.stringify(data),
 });
 
@@ -63,11 +73,10 @@ function parseBody(event) {
 
 const STATUSES = ["AVAILABLE", "BORROWED"];
 const MAX_TEXT = 100;
-const ID_PATTERN = /^[0-9a-f-]{36}$/; // format UUID dari randomUUID()
+const ID_PATTERN = /^[0-9a-f-]{36}$/;          // format UUID dari randomUUID()
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;    // YYYY-MM-DD dari <input type="date">
 
-// Teks opsional: boleh null, kalau diisi harus string 1..MAX_TEXT karakter.
 const isText = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= MAX_TEXT;
-const isOptionalText = (v) => v === null || isText(v);
 
 // Cek tipe dan isi field yang dikirim. Mengembalikan pesan error, atau null jika valid.
 function validateBody(body, { requireName }) {
@@ -81,36 +90,55 @@ function validateBody(body, { requireName }) {
   if ("status" in body && !STATUSES.includes(body.status)) {
     return `status harus salah satu dari: ${STATUSES.join(", ")}`;
   }
-  for (const f of ["borrowerName", "borrowerNim", "borrowedAt", "dueDate"]) {
-    if (f in body && !isOptionalText(body[f])) {
-      return `${f} harus teks 1-${MAX_TEXT} karakter atau null`;
+  for (const f of ["borrowerName", "borrowerNim"]) {
+    if (f in body && body[f] !== null && !isText(body[f])) {
+      return `${f} harus teks 1-${MAX_TEXT} karakter`;
     }
+  }
+  if ("dueDate" in body && body.dueDate !== null &&
+      !(typeof body.dueDate === "string" && DATE_PATTERN.test(body.dueDate))) {
+    return "dueDate harus berformat YYYY-MM-DD";
   }
   return null;
 }
 
-export const handler = async (event) => {
-  const method = event.requestContext.http.method;
-  const parts = event.rawPath.split("/").filter(Boolean); // ["items"] atau ["items", "<id>"]
-  const id = parts[1];
+// Peran pengelola: x-api-key cocok dengan env API_KEY.
+//   "admin"   = kunci benar
+//   "public"  = tidak mengirim kunci (pengunjung biasa)
+//   "invalid" = mengirim kunci tapi salah -> selalu 401, juga di endpoint publik
+//   "unset"   = API_KEY belum dikonfigurasi (fail-closed untuk aksi pengelola)
+function roleOf(event) {
+  const given = event.headers?.["x-api-key"]; // Function URL mengirim nama header huruf kecil
+  if (given === undefined || given === "") return "public";
+  if (!API_KEY) return "unset";
+  return secretMatches(given, API_KEY) ? "admin" : "invalid";
+}
 
-  // GET / : halaman web (publik, tanpa data)
-  if (parts.length === 0 && method === "GET") {
-    return { statusCode: 200, headers: PAGE_HEADERS, body: PAGE_HTML };
-  }
-
-  if (parts[0] !== "items" || parts.length > 2) return res(404, { message: "Not found" });
-
-  // Fail-closed: kalau API_KEY lupa diset, tolak semua request (bukan malah terbuka).
-  if (!API_KEY) {
+function requireAdmin(role) {
+  if (role === "admin") return null;
+  if (role === "unset" || !API_KEY) {
     console.error("API_KEY belum diset di environment variables");
     return res(500, { message: "Server belum dikonfigurasi" });
   }
-  // Function URL mengirim nama header dalam huruf kecil.
-  const givenKey = event.headers?.["x-api-key"];
-  if (!givenKey || !keyMatches(givenKey)) {
-    return res(401, { message: "API key tidak valid atau tidak ada" });
+  return res(401, { message: "Aksi ini khusus pengelola: API key tidak valid atau tidak ada" });
+}
+
+export const handler = async (event) => {
+  // Hanya terima request yang lewat CloudFront (CloudFront menambahkan header rahasia ini).
+  if (ORIGIN_SECRET) {
+    const origin = event.headers?.["x-origin-verify"];
+    if (!origin || !secretMatches(origin, ORIGIN_SECRET)) {
+      return res(403, { message: "Akses harus melalui CloudFront" });
+    }
   }
+
+  const method = event.requestContext.http.method;
+  const parts = event.rawPath.split("/").filter(Boolean); // ["items"] atau ["items", "<id>"]
+  const id = parts[1];
+  if (parts[0] !== "items" || parts.length > 2) return res(404, { message: "Not found" });
+
+  const role = roleOf(event);
+  if (role === "invalid") return res(401, { message: "API key tidak valid" });
 
   let body;
   try {
@@ -123,8 +151,18 @@ export const handler = async (event) => {
   if (id && !ID_PATTERN.test(id)) return res(404, { message: "Item tidak ditemukan" });
 
   try {
-    // POST /items : tambah alat baru
+    // GET /items : daftar semua alat (publik; 1 list + 1 baca per alat)
+    if (method === "GET" && !id) {
+      const list = await s3.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: "items/" }));
+      const ids = (list.Contents ?? []).map((o) => o.Key.slice("items/".length, -".json".length));
+      const items = await Promise.all(ids.map(readItem));
+      return res(200, items.filter(Boolean));
+    }
+
+    // POST /items : tambah alat baru (pengelola)
     if (method === "POST" && !id) {
+      const denied = requireAdmin(role);
+      if (denied) return denied;
       const invalid = validateBody(body, { requireName: true });
       if (invalid) return res(400, { message: invalid });
       const item = {
@@ -140,40 +178,46 @@ export const handler = async (event) => {
       return res(201, item);
     }
 
-    // GET /items : daftar semua alat (1 list + 1 baca per alat)
-    if (method === "GET" && !id) {
-      const list = await s3.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: "items/" }));
-      const ids = (list.Contents ?? []).map((o) => o.Key.slice("items/".length, -".json".length));
-      const items = await Promise.all(ids.map(readItem));
-      return res(200, items.filter(Boolean));
-    }
-
-    // PUT /items/{id} : ubah data, termasuk pinjam / kembalikan
+    // PUT /items/{id}
+    //   publik    : pinjam {status:"BORROWED", borrowerName, borrowerNim, dueDate?}
+    //               atau kembalikan {status:"AVAILABLE"}
+    //   pengelola : boleh juga mengganti itemName
     if (method === "PUT" && id) {
       const invalid = validateBody(body, { requireName: false });
       if (invalid) return res(400, { message: invalid });
+      if ("itemName" in body) {
+        const denied = requireAdmin(role);
+        if (denied) return denied;
+      } else if (!("status" in body)) {
+        return res(400, { message: "Kirim status (pinjam/kembalikan) atau itemName (pengelola)" });
+      }
+
       const entry = await readEntry(id);
       if (!entry) return res(404, { message: "Item tidak ditemukan" });
       const current = entry.item;
-      if (body.status === "BORROWED" && current.status === "BORROWED") {
-        return res(409, { message: "Item sedang dipinjam" });
-      }
-      const allowed = ["itemName", "status", "borrowerName", "borrowerNim", "borrowedAt", "dueDate"];
       const updated = { ...current };
-      for (const f of allowed) if (f in body) updated[f] = body[f];
-      if (typeof updated.itemName === "string") updated.itemName = updated.itemName.trim();
+      if ("itemName" in body) updated.itemName = body.itemName.trim();
 
       if (body.status === "BORROWED") {
-        // Meminjam wajib menyertakan identitas peminjam.
-        if (!updated.borrowerName || !updated.borrowerNim) {
+        if (current.status === "BORROWED") return res(409, { message: "Item sedang dipinjam" });
+        if (!body.borrowerName || !body.borrowerNim) {
           return res(400, { message: "borrowerName dan borrowerNim wajib diisi saat meminjam" });
         }
-        updated.borrowedAt ??= new Date().toISOString();
-      }
-      if (updated.status === "AVAILABLE") {
+        Object.assign(updated, {
+          status: "BORROWED",
+          borrowerName: body.borrowerName.trim(),
+          borrowerNim: body.borrowerNim.trim(),
+          borrowedAt: new Date().toISOString(), // diisi server, bukan klien
+          dueDate: body.dueDate ?? null,
+        });
+      } else if (body.status === "AVAILABLE") {
+        if (current.status === "AVAILABLE") return res(409, { message: "Item tidak sedang dipinjam" });
         // Alat dikembalikan: hapus data peminjam lama.
-        Object.assign(updated, { borrowerName: null, borrowerNim: null, borrowedAt: null, dueDate: null });
+        Object.assign(updated, {
+          status: "AVAILABLE", borrowerName: null, borrowerNim: null, borrowedAt: null, dueDate: null,
+        });
       }
+
       try {
         await writeItem(updated, entry.etag);
       } catch (e) {
@@ -184,8 +228,10 @@ export const handler = async (event) => {
       return res(200, updated);
     }
 
-    // DELETE /items/{id}
+    // DELETE /items/{id} : hapus alat (pengelola)
     if (method === "DELETE" && id) {
+      const denied = requireAdmin(role);
+      if (denied) return denied;
       if (!(await readItem(id))) return res(404, { message: "Item tidak ditemukan" });
       await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: keyOf(id) }));
       return res(204);
@@ -193,147 +239,7 @@ export const handler = async (event) => {
 
     return res(405, { message: "Method tidak didukung" });
   } catch (err) {
-    console.error(err);
+    console.error(err); // memicu metric filter -> CloudWatch Alarm -> SNS
     return res(500, { message: "Internal server error" });
   }
-};
-// ---------------------------------------------------------------------------
-// Halaman web sederhana di GET / (satu origin dengan API, jadi tidak perlu CORS).
-// Halaman ini publik tapi tidak memuat data: data baru diambil setelah
-// pengguna mengetik API key. Kunci hanya disimpan di variabel JS (memori tab),
-// tidak di localStorage, dan tidak pernah ditulis di kode ini.
-// Semua teks dari server dimasukkan dengan textContent (bukan innerHTML)
-// supaya nama alat seperti "<img onerror=...>" tampil sebagai teks biasa.
-// ---------------------------------------------------------------------------
-const PAGE_STYLE = `
-body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#222}
-h1{font-size:1.4rem}fieldset{margin-bottom:1rem;border:1px solid #ccc;border-radius:6px}
-input{padding:.35rem;margin:.2rem}button{padding:.35rem .7rem;margin:.1rem;cursor:pointer}
-table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ddd;padding:.45rem;text-align:left}
-.BORROWED{color:#b45309;font-weight:600}.AVAILABLE{color:#15803d;font-weight:600}
-#msg{min-height:1.4rem;font-weight:600}#msg.err{color:#b91c1c}#msg.ok{color:#15803d}
-`;
-
-const PAGE_SCRIPT = `
-let apiKey = "";
-const $ = (id) => document.getElementById(id);
-const say = (text, cls) => { $("msg").textContent = text; $("msg").className = cls; };
-
-async function api(method, path, body) {
-  const r = await fetch(path, {
-    method,
-    headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = r.status === 204 ? null : await r.json();
-  if (!r.ok) throw new Error(r.status + " - " + (data && data.message));
-  return data;
-}
-
-function cell(row, text, cls) {
-  const td = row.insertCell();
-  td.textContent = text ?? "-";
-  if (cls) td.className = cls;
-  return td;
-}
-
-function button(td, label, onClick) {
-  const b = document.createElement("button");
-  b.textContent = label;
-  b.addEventListener("click", onClick);
-  td.appendChild(b);
-}
-
-async function run(action, okText) {
-  try { await action(); say(okText, "ok"); await load(); return true; }
-  catch (e) { say("Gagal: " + e.message, "err"); return false; }
-}
-
-async function load() {
-  const items = await api("GET", "items");
-  const tbody = $("rows");
-  tbody.replaceChildren();
-  for (const it of items) {
-    const row = tbody.insertRow();
-    cell(row, it.itemName);
-    cell(row, it.status, it.status);
-    cell(row, it.borrowerName ? it.borrowerName + " (" + it.borrowerNim + ")" : null);
-    cell(row, it.dueDate);
-    const td = row.insertCell();
-    if (it.status === "AVAILABLE") {
-      button(td, "Pinjam", () => run(() => api("PUT", "items/" + it.itemId, {
-        status: "BORROWED",
-        borrowerName: $("bName").value || null,
-        borrowerNim: $("bNim").value || null,
-        dueDate: $("bDue").value || null,
-      }), "Alat dipinjam"));
-    } else {
-      button(td, "Kembalikan", () => run(() => api("PUT", "items/" + it.itemId, { status: "AVAILABLE" }), "Alat dikembalikan"));
-    }
-    button(td, "Hapus", () => run(() => api("DELETE", "items/" + it.itemId), "Alat dihapus"));
-  }
-  $("count").textContent = items.length + " alat";
-}
-
-$("keyForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  apiKey = $("key").value;
-  run(async () => {}, "Kunci dipakai, data dimuat");
-});
-
-$("addForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  run(() => api("POST", "items", { itemName: $("name").value }), "Alat ditambahkan")
-    .then((ok) => { if (ok) $("name").value = ""; });
-});
-`;
-
-const PAGE_HTML = `<!DOCTYPE html>
-<html lang="id">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Peminjaman Alat Kampus</title>
-<style>${PAGE_STYLE}</style>
-</head>
-<body>
-<h1>Sistem Peminjaman Alat Kampus</h1>
-<form id="keyForm"><fieldset><legend>1. API key</legend>
-<input id="key" type="password" placeholder="Ketik API key" autocomplete="off" required>
-<button type="submit">Pakai kunci &amp; muat data</button>
-</fieldset></form>
-<form id="addForm"><fieldset><legend>2. Tambah alat</legend>
-<input id="name" placeholder="Nama alat, mis. Arduino Uno" maxlength="100" required>
-<button type="submit">Tambah</button>
-</fieldset></form>
-<fieldset><legend>3. Data peminjam (dipakai saat menekan Pinjam)</legend>
-<input id="bName" placeholder="Nama peminjam" maxlength="100">
-<input id="bNim" placeholder="NIM" maxlength="100">
-<label>Jatuh tempo <input id="bDue" type="date"></label>
-</fieldset>
-<p id="msg"></p>
-<table>
-<thead><tr><th>Nama alat</th><th>Status</th><th>Peminjam</th><th>Jatuh tempo</th><th>Aksi <span id="count"></span></th></tr></thead>
-<tbody id="rows"></tbody>
-</table>
-<script>${PAGE_SCRIPT}</script>
-</body>
-</html>`;
-
-// Content-Security-Policy: browser hanya menjalankan script & style yang hash-nya
-// cocok persis, dan fetch hanya boleh ke origin sendiri. Lapisan kedua melawan XSS.
-const cspHash = (text) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`;
-const PAGE_HEADERS = {
-  "Content-Type": "text/html; charset=utf-8",
-  "Content-Security-Policy": [
-    "default-src 'none'",
-    `script-src ${cspHash(PAGE_SCRIPT)}`,
-    `style-src ${cspHash(PAGE_STYLE)}`,
-    "connect-src 'self'",
-    "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-  ].join("; "),
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
 };
