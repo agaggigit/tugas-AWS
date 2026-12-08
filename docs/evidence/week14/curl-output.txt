@@ -1,0 +1,58 @@
+== Fungsional ==
+PASS  GET / menyajikan halaman web (S3 via CloudFront) (HTTP 200)
+      <title>Peminjaman Alat Kampus</title>
+PASS  Pengelola menambah alat (HTTP 201)
+      {"itemId":"7f176879-fb02-466c-9996-43fd8b349b17","itemName":"Arduino Uno","status":"AVAILABLE","borrowerName":null,"borrowerNim":null,"borrowedAt":null,"dueDate":null}
+PASS  Publik melihat daftar alat tanpa kunci (HTTP 200)
+      [{"itemId":"21d1852a-8d97-4094-94e4-3b02c2c741f6","itemName":"Multimeter","status":"BORROWED","borrowerName":"Aga","borrowerNim":"***456","borrowedAt":"2026-12-08T05:10:13.497Z","dueDate":"2026-12-09"},{"itemId":"7f176879-fb02-466c-9996-43fd8b349b17","itemName":"Arduino Uno","status":"AVAILABLE","bo
+PASS  Publik meminjam alat (NIM disamarkan di respons) (HTTP 200)
+      {"itemId":"7f176879-fb02-466c-9996-43fd8b349b17","itemName":"Arduino Uno","status":"BORROWED","borrowerName":"Mahasiswa Uji","borrowerNim":"***123","borrowedAt":"2026-12-08T07:29:02.878Z","dueDate":"2026-12-12"}
+PASS  Pinjam lagi ditolak (sudah dipinjam) (HTTP 409)
+      {"message":"Item sedang dipinjam"}
+PASS  Pengelola melihat NIM utuh (HTTP 200)
+      [{"itemId":"21d1852a-8d97-4094-94e4-3b02c2c741f6","itemName":"Multimeter","status":"BORROWED","borrowerName":"Aga","borrowerNim":"123456","borrowedAt":"2026-12-08T05:10:13.497Z","dueDate":"2026-12-09"},{"itemId":"7f176879-fb02-466c-9996-43fd8b349b17","itemName":"Arduino Uno","status":"BORROWED","bor
+PASS  Publik mengembalikan alat (data peminjam dikosongkan) (HTTP 200)
+      {"itemId":"7f176879-fb02-466c-9996-43fd8b349b17","itemName":"Arduino Uno","status":"AVAILABLE","borrowerName":null,"borrowerNim":null,"borrowedAt":null,"dueDate":null}
+PASS  Kembalikan lagi ditolak (tidak sedang dipinjam) (HTTP 409)
+      {"message":"Item tidak sedang dipinjam"}
+PASS  Pengelola mengubah nama alat (HTTP 200)
+      {"itemId":"7f176879-fb02-466c-9996-43fd8b349b17","itemName":"Arduino Uno R3","status":"AVAILABLE","borrowerName":null,"borrowerNim":null,"borrowedAt":null,"dueDate":null}
+== Keamanan ==
+PASS  Tambah alat tanpa kunci ditolak (HTTP 401)
+      {"message":"Aksi ini khusus pengelola: API key tidak valid atau tidak ada"}
+PASS  Tambah alat dengan kunci salah ditolak (HTTP 401)
+      {"message":"API key tidak valid"}
+PASS  Ubah nama tanpa kunci ditolak (HTTP 401)
+      {"message":"Aksi ini khusus pengelola: API key tidak valid atau tidak ada"}
+PASS  Hapus alat tanpa kunci ditolak (HTTP 401)
+      {"message":"Aksi ini khusus pengelola: API key tidak valid atau tidak ada"}
+PASS  Kunci salah ditolak juga di endpoint publik (HTTP 401)
+      {"message":"API key tidak valid"}
+PASS  Function URL langsung (tanpa CloudFront) ditolak (HTTP 403)
+      {"message":"Akses harus melalui CloudFront"}
+== Validasi input ==
+PASS  Body bukan JSON (HTTP 400)
+      {"message":"Body bukan JSON yang valid"}
+PASS  itemName kosong (HTTP 400)
+      {"message":"itemName wajib diisi"}
+PASS  itemName lebih dari 100 karakter (HTTP 400)
+      {"message":"itemName harus teks 1-100 karakter"}
+PASS  status tidak dikenal (HTTP 400)
+      {"message":"status harus salah satu dari: AVAILABLE, BORROWED"}
+PASS  Pinjam tanpa nama/NIM peminjam (HTTP 400)
+      {"message":"borrowerName dan borrowerNim wajib diisi saat meminjam"}
+PASS  dueDate bukan format YYYY-MM-DD (HTTP 400)
+      {"message":"dueDate harus berformat YYYY-MM-DD"}
+PASS  PUT tanpa status maupun itemName (HTTP 400)
+      {"message":"Kirim status (pinjam/kembalikan) atau itemName (pengelola)"}
+PASS  Item yang tidak ada (HTTP 404)
+      {"message":"Item tidak ditemukan"}
+PASS  Method tidak didukung (HTTP 405)
+      {"message":"Method tidak didukung"}
+== Pembersihan ==
+PASS  Pengelola menghapus alat uji (HTTP 204)
+      
+PASS  Hapus lagi, alat sudah tidak ada (HTTP 404)
+      {"message":"Item tidak ditemukan"}
+
+Hasil: 26 lulus, 0 gagal

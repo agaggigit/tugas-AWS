@@ -1,0 +1,13 @@
+$ curl -s -w '\nHTTP %{http_code}\n' https://bucket-aga-peminjaman-serverless.s3.us-east-1.amazonaws.com/items/b836f941-1083-497e-85c2-6433ce2bc07f.json
+<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>Access Denied</Message><RequestId>DT4MA1FCAWJ7RDEX</RequestId><HostId>7CY5+eJo1X7WLNVZVpSvLFY8BfiEV4HzYlPVnLiljErUN1kkM8YTseHC1f/BQWgm7VruDGWBBYU=</HostId></Error>
+HTTP 403
+
+$ curl -s -w '\nHTTP %{http_code}\n' https://aga-peminjaman-web.s3.us-east-1.amazonaws.com/index.html
+<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>Access Denied</Message><RequestId>73513AXNXE832KFV</RequestId><HostId>xV+YgaY0Ed1D/irG8RHlevSJTkXFkyBfx02wUTJrP4OYr05uLGKBdCAoDppcvk7vQXDWK3sizIM=</HostId></Error>
+HTTP 403
+
+$ curl -s -w '\nHTTP %{http_code}\n' https://jtetdxqwljosnwcjidg5gd4gje0rnenn.lambda-url.us-east-1.on.aws/items
+{"message":"Akses harus melalui CloudFront"}
+HTTP 403

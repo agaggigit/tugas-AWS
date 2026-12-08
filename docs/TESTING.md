@@ -132,13 +132,21 @@ pinjam ganda. Pesan yang muncul dicatat di bagian hasil di bawah.
 ## Hasil (diisi setelah sesi lab)
 | Uji | Hasil | Catatan |
 |---|---|---|
-| Fungsional (skrip curl) | _belum_ | |
-| Keamanan | _belum_ | |
-| Persistensi | _belum_ | |
-| Gagal/pulih A | _belum_ | |
-| Gagal/pulih B | _belum_ | |
-| Konkurensi | _belum_ | Pesan 409 yang muncul: |
-| Cleanup | _belum_ | |
+| Fungsional (skrip curl) | Lulus | 26 lulus, 0 gagal (`curl-output.txt`, `11-curl-tests.png`). Halaman web: pinjam/kembalikan publik, NIM tampil `***123`, mode pengelola menambah alat |
+| Keamanan | Lulus | Tanpa kunci / kunci salah → `401`. Function URL langsung → `403` "Akses harus melalui CloudFront". URL objek kedua bucket → `403 AccessDenied` (`s3-direct-access.txt`). Nama `<img onerror>` tampil sebagai teks, tanpa popup. Header HSTS, X-Frame-Options, X-Content-Type-Options dari CloudFront, CSP di `<meta>` (diambil dengan `curl -I`, `security-headers.txt`) |
+| Persistensi | Lulus | Setelah Deploy ulang kode: `DATA SAMA`, log stream baru dengan `Init Duration: 330.97 ms` |
+| Gagal/pulih A | Lulus | `BUCKET_NAME` salah → `HTTP 500` "Internal server error", halaman "Gagal memuat data", `NoSuchBucket` di CloudWatch, alarm *In alarm* dan email SNS masuk (14.12 WIB). Setelah diperbaiki: `HTTP 200` + `DATA SAMA` |
+| Gagal/pulih B | Lulus | `DELETE` → `204`, alat hilang. Delete marker dihapus di S3 (Show versions), alat kembali dengan data yang sama |
+| Konkurensi | Lulus | `HTTP 200` + `HTTP 409`. Pesan 409 yang muncul: "Item baru saja diubah request lain, coba lagi" (conditional write S3) |
+| Cleanup | Selesai | Distribusi CloudFront + OAC, Lambda `items-api` + log group, kedua bucket (bucket data termasuk semua versi dan delete marker), alarm, topic SNS dan subscription dihapus (`29`–`31`). Distribusi dan fungsi Lambda yang tersisa di daftar milik infrastruktur lab (VS Code), bukan proyek ini |
+
+Sesi lab 8 Des 2026 (arsitektur CloudFront). Catatan: bukti 14 dan 17 diambil dari output `curl` karena halaman XML S3 dan DevTools tidak bisa di-screenshot dengan rapi oleh alat yang dipakai; perilakunya sama dengan di browser.
+
+Sesi lab berakhir dan semua resource terhapus sebelum video direkam. Deployment diulang di sesi berikutnya
+(8 Des 2026) dengan nama resource dan konfigurasi yang sama, lalu video direkam dari deployment ulang itu.
+Domain CloudFront dan Function URL berbeda dari yang terlihat di bukti 01–28 karena keduanya dibuat ulang.
+Pemeriksaan setelah deploy ulang: halaman `200`, `GET /items` `200`, `POST` tanpa kunci `401`,
+Function URL langsung `403`, objek S3 langsung `403`.
 
 Gladi pertama (8 Des 2026, arsitektur lama tanpa CloudFront): skrip curl 18/18 lulus di AWS,
 uji konkurensi menghasilkan `200` + `409` ("Item sedang dipinjam").

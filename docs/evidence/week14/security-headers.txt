@@ -1,0 +1,23 @@
+$ curl -sI https://d3rix2gmkr1ohg.cloudfront.net/
+HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Length: 2913
+Connection: keep-alive
+Server: AmazonS3
+Date: Tue, 08 Dec 2026 07:03:00 GMT
+Last-Modified: Tue, 08 Dec 2026 05:03:59 GMT
+ETag: "1e666f03d72f62a4d1b6de6ff132504a"
+x-amz-server-side-encryption: AES256
+Accept-Ranges: bytes
+X-Cache: Miss from cloudfront
+Via: 1.1 ded335bd061d1b13b953db4170b7cbd6.cloudfront.net (CloudFront)
+X-Amz-Cf-Pop: SIN3-P3
+X-Amz-Cf-Id: 6KMdQ9-JF_kcsHuHst2tdDgib5NMKkmoeiCXVK9XYbTwoahYcZzh2g==
+X-XSS-Protection: 1; mode=block
+X-Frame-Options: SAMEORIGIN
+Referrer-Policy: strict-origin-when-cross-origin
+X-Content-Type-Options: nosniff
+Strict-Transport-Security: max-age=31536000
+
+$ curl -s https://d3rix2gmkr1ohg.cloudfront.net/ | grep -i "content-security-policy"
+<meta http-equiv="Content-Security-Policy"
