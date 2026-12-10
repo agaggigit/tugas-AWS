@@ -3,7 +3,7 @@
 * Nama: Muhammad Affandi Argya Bagaskara
 * NIM: 24/538984/TK/59778
 * Mata kuliah: Komputasi Awan, tugas akhir (Week 14)
-* Video demo: _(tautan menyusul)_
+* Video demo (5 menit): https://drive.google.com/file/d/10_L8Z3utqKAm0E7ConlAp4iWUPb2mzq5/view?usp=sharing
 
 ## Latar Belakang
 
@@ -23,6 +23,10 @@ Pencatatan peminjaman alat di kampus umumnya masih bergantung pada koordinasi da
 11. [Langkah cleanup](#11-langkah-cleanup)
 
 ## 1. Arsitektur (as-built)
+
+![Diagram arsitektur as-built](docs/architecture-as-built.png)
+
+Versi teks diagram yang sama (Mermaid):
 
 ```mermaid
 flowchart LR
@@ -200,6 +204,7 @@ lambda/package.json    Daftar dependensi dan metadata (ES module)
 test/curl-tests.sh     Uji otomatis lewat CloudFront (fungsional, peran, keamanan, validasi)
 docs/TESTING.md        Panduan dan hasil uji: persistensi, keamanan, gagal/pulih
 docs/demo-script.md    Kerangka naskah video demo
+docs/architecture-as-built.png  Diagram arsitektur akhir
 docs/evidence/         Diagram desain Week 12 dan screenshot bukti (Week 14 di week14/)
 ```
 
@@ -330,7 +335,7 @@ Keterbatasan (diakui, bukan diabaikan):
 * **Tidak ada rate limiting.** AWS WAF dan API Gateway tidak tersedia di sandbox, sehingga request berulang tetap menjalankan Lambda.
 * **`LabRole` berizin luas.** Ini batasan sandbox. Di lingkungan nyata dipakai role dengan prinsip least privilege.
 * **`GET /items` tidak berskala** untuk ribuan item (satu baca per item, tanpa paginasi).
-* **Cold start.** Request pertama setelah idle lebih lambat (terukur Init Duration 388 ms di Week 12).
+* **Cold start.** Request pertama setelah idle lebih lambat (terukur Init Duration 388 ms di Week 12 dan 331 ms di Week 14).
 * **Tidak ada riwayat peminjaman.** Hanya status terakhir yang disimpan.
 * Deployment manual lewat Console, belum infrastruktur sebagai kode.
 
